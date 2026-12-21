@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage as HttpRequest, type Server } from "node:http";
 import { WebSocketServer } from "ws";
+import type { Audit, Tool } from "./agent.ts";
 import type { Llm } from "./llm.ts";
 import { RelaySession, type IncomingMessage } from "./relay.ts";
 import { isValidTwilioRequest } from "./signature.ts";
@@ -12,6 +13,8 @@ export type AppConfig = {
   llm: Llm;
   systemPrompt: string;
   greeting: string;
+  tools?: Tool[];
+  audit?: Audit;
 };
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -77,6 +80,8 @@ export function createApp(config: AppConfig): Server {
       const session = new RelaySession({
         llm: config.llm,
         systemPrompt: config.systemPrompt,
+        tools: config.tools,
+        audit: config.audit,
         send: (m) => ws.send(JSON.stringify(m)),
       });
       ws.on("message", (data) => {

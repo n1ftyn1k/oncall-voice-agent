@@ -1,0 +1,117 @@
+import { appendFileSync } from "node:fs";
+import type { GitHubTools } from "./github.ts";
+import type { ToolSpec } from "./llm.ts";
+
+export type ToolArgs = Record<string, unknown>;
+
+export type Tool = {
+  spec: ToolSpec;
+  /**
+   * Present on tools that change something. The call then waits until the caller
+   * says "confirm"; this returns what will be done, in words a voice can read.
+   */
+  confirmation?: (args: ToolArgs) => string;
+  run: (args: ToolArgs) => Promise<unknown>;
+};
+
+export type AuditEntry = {
+  time: string;
+  callSid: string | undefined;
+  tool: string;
+  args: ToolArgs;
+  outcome: "awaiting_confirmation" | "cancelled" | "done" | "failed";
+  result?: string;
+};
+
+export type Audit = (entry: AuditEntry) => void;
+
+export function jsonlAudit(path: string): Audit {
+  return (entry) => appendFileSync(path, `${JSON.stringify(entry)}\n`);
+}
+
+/** Only an explicit "confirm" counts. "yes" alone is too easy for speech-to-text to invent. */
+export function isConfirmation(utterance: string): boolean {
+  return /^(yes,?\s+|i\s+)?confirm(ed)?(\s+(it|that))?[.!]?$/i.test(utterance.trim());
+}
+
+function text(args: ToolArgs, name: string): string {
+  const value = args[name];
+  if (typeof value !== "string" || !value.trim()) throw new Error(`missing ${name}`);
+  return value.trim();
+}
+
+function int(args: ToolArgs, name: string): number {
+  const value = Number(args[name]);
+  if (!Number.isInteger(value) || value <= 0) throw new Error(`missing ${name}`);
+  return value;
+}
+
+const object = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required });
+
+export function githubTools(gh: GitHubTools): Tool[] {
+  return [
+    {
+      spec: {
+        name: "get_ci_failure",
+        description: "Get the latest failed CI run: which commit and author, which step failed, and the error lines from its log.",
+        parameters: object({}, []),
+      },
+      run: async () => {
+        const run = await gh.latestFailedRun();
+        if (!run) return "No failed CI runs found.";
+        const job = run.failedJobs[0];
+        return {
+          run_id: run.id,
+          workflow: run.workflow,
+          branch: run.branch,
+          sha: run.headSha,
+          commit_title: run.commitTitle,
+          author: run.author,
+          failed_job: job?.name,
+          failed_step: job?.failedStep,
+          log_excerpt: job ? await gh.failureLog(job.id) : undefined,
+        };
+      },
+    },
+    {
+      spec: {
+        name: "rerun_failed_jobs",
+        description: "Rerun only the failed jobs of a CI run. Needs the caller's spoken confirmation.",
+        parameters: object({ run_id: { type: "integer", description: "run_id from get_ci_failure" } }, ["run_id"]),
+      },
+      confirmation: (args) => `rerun the failed jobs of run ${int(args, "run_id")}`,
+      run: async (args) => {
+        await gh.rerunFailedJobs(int(args, "run_id"));
+        return "Rerun started.";
+      },
+    },
+    {
+      spec: {
+        name: "revert_commit",
+        description:
+          "Open a pull request that reverts a commit. Only works if it is still the latest commit on the branch. Needs the caller's spoken confirmation.",
+        parameters: object(
+          { sha: { type: "string", description: "sha from get_ci_failure" }, branch: { type: "string" } },
+          ["sha", "branch"],
+        ),
+      },
+      confirmation: (args) => `open a pull request reverting commit ${text(args, "sha").slice(0, 7)} on ${text(args, "branch")}`,
+      run: async (args) => {
+        const pr = await gh.revertViaPullRequest(text(args, "sha"), text(args, "branch"));
+        return `Opened revert pull request number ${pr.number}.`;
+      },
+    },
+    {
+      spec: {
+        name: "create_issue",
+        description: "Open a GitHub issue. Needs the caller's spoken confirmation.",
+        parameters: object({ title: { type: "string" }, body: { type: "string" } }, ["title", "body"]),
+      },
+      confirmation: (args) => `open an issue titled "${text(args, "title")}"`,
+      run: async (args) => {
+        const issue = await gh.createIssue({ title: text(args, "title"), body: text(args, "body") });
+        return `Opened issue number ${issue.number}.`;
+      },
+    },
+  ];
+}
