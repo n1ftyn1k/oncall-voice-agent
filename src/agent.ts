@@ -12,6 +12,8 @@ export type Tool = {
    */
   confirmation?: (args: ToolArgs) => string;
   run: (args: ToolArgs) => Promise<unknown>;
+  /** Called when a call connects, to start slow lookups while the greeting plays. */
+  warm?: () => void;
 };
 
 export type AuditEntry = {
@@ -49,6 +51,25 @@ function int(args: ToolArgs, name: string): number {
 const object = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required });
 
 export function githubTools(gh: GitHubTools): Tool[] {
+  const lookUpFailure = async () => {
+    const run = await gh.latestFailedRun();
+    if (!run) return "No failed CI runs found.";
+    const job = run.failedJobs[0];
+    return {
+      run_id: run.id,
+      workflow: run.workflow,
+      branch: run.branch,
+      sha: run.headSha,
+      commit_title: run.commitTitle,
+      author: run.author,
+      failed_job: job?.name,
+      failed_step: job?.failedStep,
+      log_excerpt: job ? await gh.failureLog(job.id) : undefined,
+    };
+  };
+  // Started at call setup and used by the first lookup only: later ones may follow a rerun.
+  let warmed: Promise<unknown> | undefined;
+
   return [
     {
       spec: {
@@ -56,21 +77,14 @@ export function githubTools(gh: GitHubTools): Tool[] {
         description: "Get the latest failed CI run: which commit and author, which step failed, and the error lines from its log.",
         parameters: object({}, []),
       },
+      warm: () => {
+        warmed = lookUpFailure();
+        warmed.catch(() => {}); // a failed warm-up is retried by run()
+      },
       run: async () => {
-        const run = await gh.latestFailedRun();
-        if (!run) return "No failed CI runs found.";
-        const job = run.failedJobs[0];
-        return {
-          run_id: run.id,
-          workflow: run.workflow,
-          branch: run.branch,
-          sha: run.headSha,
-          commit_title: run.commitTitle,
-          author: run.author,
-          failed_job: job?.name,
-          failed_step: job?.failedStep,
-          log_excerpt: job ? await gh.failureLog(job.id) : undefined,
-        };
+        const result = warmed ?? lookUpFailure();
+        warmed = undefined;
+        return result.catch(() => lookUpFailure());
       },
     },
     {

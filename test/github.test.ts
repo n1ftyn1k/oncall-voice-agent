@@ -123,7 +123,7 @@ test("revertViaPullRequest opens a PR whose commit restores the parent's tree", 
 test("revertViaPullRequest refuses when the commit is no longer the branch tip", async () => {
   const { octokit, calls } = fakeOctokit({ "repos.getBranch": () => ({ commit: { sha: "newer" } }) });
   await assert.rejects(new GitHubTools({ octokit, ...repo }).revertViaPullRequest("older", "main"), NotRevertableError);
-  assert.equal(calls.filter((c) => c.method !== "repos.getBranch").length, 0);
+  assert.deepEqual(calls.filter((c) => !c.method.includes(".get")).map((c) => c.method), [], "nothing is written");
 });
 
 test("revertViaPullRequest refuses merge commits", async () => {

@@ -21,13 +21,14 @@ class StepLlm implements Llm {
   }
 }
 
-function fakeTool(name: string, opts: { confirm?: boolean; result?: unknown; fail?: string } = {}) {
+function fakeTool(name: string, opts: { confirm?: boolean; result?: unknown; fail?: string; onRun?: () => void } = {}) {
   const runs: Record<string, unknown>[] = [];
   const tool: Tool = {
     spec: { name, description: name, parameters: { type: "object", properties: {} } },
     ...(opts.confirm && { confirmation: (args) => `do ${name} with ${JSON.stringify(args)}` }),
     run: async (args) => {
       runs.push(args);
+      opts.onRun?.();
       if (opts.fail) throw new Error(opts.fail);
       return opts.result ?? "ok";
     },
@@ -181,4 +182,68 @@ test("jsonlAudit appends one JSON line per entry", () => {
   audit({ time: "t2", callSid: "CA1", tool: "rerun_failed_jobs", args: { run_id: 1 }, outcome: "done", result: "ok" });
   const lines = readFileSync(path, "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.deepEqual(lines.map((l) => l.outcome), ["awaiting_confirmation", "done"]);
+});
+
+// A phone caller hears nothing while tools run, so something must be said before each one.
+test("words the model says before a tool call are spoken before the tool runs", async () => {
+  let spokenAtRun = "";
+  const llm = new StepLlm([["Let me check.", call("c1", "get_ci_failure")], ["Found it."]]);
+  const read = fakeTool("get_ci_failure", { onRun: () => (spokenAtRun = spoken()) });
+  const { say, spoken, sent } = setup(llm, [read.tool]);
+  await say("what broke?");
+  assert.equal(spokenAtRun, "Let me check.");
+  assert.equal(spoken(), "Let me check. Found it.");
+  assert.equal(sent.at(-1)?.last, true);
+});
+
+test("if the model says nothing before a tool call, the server says one moment", async () => {
+  let spokenAtRun = "";
+  const llm = new StepLlm([[call("c1", "get_ci_failure")], ["Found it."]]);
+  const read = fakeTool("get_ci_failure", { onRun: () => (spokenAtRun = spoken()) });
+  const { say, spoken } = setup(llm, [read.tool]);
+  await say("what broke?");
+  assert.equal(spokenAtRun, "One moment.");
+  assert.equal(spoken(), "One moment. Found it.");
+});
+
+test("a confirmed action is acknowledged out loud before it runs", async () => {
+  let spokenAtRun = "";
+  const rerun = fakeTool("rerun_failed_jobs", { confirm: true, onRun: () => (spokenAtRun = spoken()) });
+  const llm = new StepLlm([[call("c1", "rerun_failed_jobs", { run_id: 42 })], ["Say confirm."], ["Rerun started."]]);
+  const { say, spoken } = setup(llm, [rerun.tool]);
+  await say("rerun it");
+  await say("confirm");
+  assert.match(spokenAtRun, /Okay, doing that now\.$/);
+  assert.match(spoken(), /Okay, doing that now\. Rerun started\.$/);
+});
+
+test("a turn whose last round has no words still ends the talk cycle", async () => {
+  const read = fakeTool("get_ci_failure");
+  const llm = new StepLlm([["Checking.", call("c1", "get_ci_failure")], []]);
+  const { say, sent } = setup(llm, [read.tool]);
+  await say("hi");
+  assert.equal(sent.at(-1)?.last, true);
+  assert.equal(sent.filter((m) => m.last).length, 1);
+});
+
+test("call setup warms the tools so the first lookup is already under way", async () => {
+  let warmed = 0;
+  const read = fakeTool("get_ci_failure");
+  const { session } = setup(new StepLlm([]), [{ ...read.tool, warm: () => void warmed++ }]);
+  await session.handle({ type: "setup", callSid: "CA1", customParameters: {} });
+  assert.equal(warmed, 1);
+});
+
+test("githubTools: a warmed failure lookup is reused, not fetched again", async () => {
+  let fetches = 0;
+  const gh = {
+    latestFailedRun: async () => (fetches++, undefined),
+  } as unknown as GitHubTools;
+  const get = githubTools(gh).find((t) => t.spec.name === "get_ci_failure")!;
+  get.warm?.();
+  assert.equal(fetches, 1, "warming starts the lookup");
+  assert.equal(await get.run({}), "No failed CI runs found.");
+  assert.equal(fetches, 1, "the first run reuses it");
+  await get.run({});
+  assert.equal(fetches, 2, "later runs look again, since things may have changed");
 });

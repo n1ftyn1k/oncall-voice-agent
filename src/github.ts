@@ -88,11 +88,13 @@ export class GitHubTools {
    * parent's tree, with no merge needed.
    */
   async revertViaPullRequest(sha: string, branch: string): Promise<{ number: number; url: string; branch: string }> {
-    const { data: tip } = await this.octokit.rest.repos.getBranch({ ...this.where, branch });
-    if (tip.commit.sha !== sha) {
+    const [{ data: tip }, commit] = await Promise.all([
+      this.octokit.rest.repos.getBranch({ ...this.where, branch }),
+      this.octokit.rest.git.getCommit({ ...this.where, commit_sha: sha }).then((r) => r.data, () => undefined),
+    ]);
+    if (tip.commit.sha !== sha || !commit) {
       throw new NotRevertableError(`${sha.slice(0, 7)} is no longer the latest commit on ${branch}`);
     }
-    const { data: commit } = await this.octokit.rest.git.getCommit({ ...this.where, commit_sha: sha });
     const parentSha = commit.parents[0]?.sha;
     if (commit.parents.length !== 1 || !parentSha) {
       throw new NotRevertableError(`${sha.slice(0, 7)} is a merge or root commit`);

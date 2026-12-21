@@ -13,6 +13,9 @@ export type IncomingMessage =
 export type OutgoingMessage = { type: "text"; token: string; last: boolean };
 
 const FALLBACK_REPLY = "Sorry, I hit a problem on my side. Could you say that again?";
+// Said by the server itself, so the caller never waits in silence while tools run.
+const HOLD_ON = "One moment.";
+const ACKNOWLEDGE_CONFIRM = "Okay, doing that now.";
 /** Model round trips per turn, so a model stuck calling tools cannot hold the line forever. */
 const MAX_TOOL_ROUNDS = 4;
 
@@ -59,6 +62,7 @@ export class RelaySession {
     switch (msg.type) {
       case "setup":
         this.callSid = msg.callSid;
+        for (const tool of this.tools) tool.warm?.();
         return;
       case "prompt":
         if (!msg.last) return;
@@ -158,6 +162,7 @@ export class RelaySession {
     };
     try {
       if (confirmed) {
+        emit(ACKNOWLEDGE_CONFIRM, false);
         // Recorded as a fresh call made after the caller confirmed.
         const call = { ...confirmed.call, id: `${confirmed.call.id}-confirmed` };
         this.history.push({ role: "assistant", content: "", toolCalls: [call] });
@@ -173,7 +178,7 @@ export class RelaySession {
             continue;
           }
           // Keep words apart when a reply continues after a tool call ("Let me check. The test...").
-          const token = !stepText && pending !== undefined && !/\s$/.test(pending) && !/^\s/.test(chunk) ? ` ${chunk}` : chunk;
+          const token = !stepText && /\S$/.test(turn.spoken) && !/^\s/.test(chunk) ? ` ${chunk}` : chunk;
           if (pending !== undefined) emit(pending, false);
           pending = token;
           stepText += token;
@@ -181,11 +186,16 @@ export class RelaySession {
         if (signal.aborted || calls.length === 0) break;
         this.history.push({ role: "assistant", content: stepText, toolCalls: calls });
         stepText = "";
+        // Say everything so far before the tools run, instead of holding the last words back.
+        if (pending !== undefined) emit(pending, false);
+        else if (!turn.spoken) emit(HOLD_ON, false);
+        pending = undefined;
         for (const call of calls) {
           this.history.push({ role: "tool", toolCallId: call.id, content: await this.callTool(call) });
         }
       }
-      if (!signal.aborted) emit(pending ?? FALLBACK_REPLY, true);
+      // Something must carry last=true to end the talk cycle; a space if everything was said already.
+      if (!signal.aborted) emit(pending ?? (turn.spoken ? " " : FALLBACK_REPLY), true);
     } catch (err) {
       if (!signal.aborted) {
         console.error(`[relay ${this.callSid}] LLM error:`, err);
