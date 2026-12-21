@@ -1,0 +1,37 @@
+{
+  "name": "oncall-voice-agent",
+  "version": "1.0.0",
+  "description": "Voice agent that phones the on-call engineer when CI fails, briefs them and runs spoken, confirmed commands.",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/server.ts",
+    "harness": "node --env-file-if-exists=.env src/harness.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/n1ftyn1k/oncall-voice-agent.git"
+  },
+  "keywords": [],
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/n1ftyn1k/oncall-voice-agent/issues"
+  },
+  "homepage": "https://github.com/n1ftyn1k/oncall-voice-agent#readme",
+  "dependencies": {
+    "openai": "^7.80.0",
+    "twilio": "^6.4.1",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  },
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=22.18"
+  }
+}
