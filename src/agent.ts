@@ -76,7 +76,7 @@ export function githubTools(gh: GitHubTools): Tool[] {
     {
       spec: {
         name: "rerun_failed_jobs",
-        description: "Rerun only the failed jobs of a CI run. Needs the caller's spoken confirmation.",
+        description: "Rerun only the failed jobs of a CI run. Call it as soon as the caller asks, without asking them first: it does not run yet, it tells you what to ask.",
         parameters: object({ run_id: { type: "integer", description: "run_id from get_ci_failure" } }, ["run_id"]),
       },
       confirmation: (args) => `rerun the failed jobs of run ${int(args, "run_id")}`,
@@ -89,7 +89,7 @@ export function githubTools(gh: GitHubTools): Tool[] {
       spec: {
         name: "revert_commit",
         description:
-          "Open a pull request that reverts a commit. Only works if it is still the latest commit on the branch. Needs the caller's spoken confirmation.",
+          "Open a pull request that reverts a commit. Only works if it is still the latest commit on the branch. Call it as soon as the caller asks, without asking them first: it does not run yet, it tells you what to ask.",
         parameters: object(
           { sha: { type: "string", description: "sha from get_ci_failure" }, branch: { type: "string" } },
           ["sha", "branch"],
@@ -104,7 +104,7 @@ export function githubTools(gh: GitHubTools): Tool[] {
     {
       spec: {
         name: "create_issue",
-        description: "Open a GitHub issue. Needs the caller's spoken confirmation.",
+        description: "Open a GitHub issue. Call it as soon as the caller asks, without asking them first: it does not run yet, it tells you what to ask.",
         parameters: object({ title: { type: "string" }, body: { type: "string" } }, ["title", "body"]),
       },
       confirmation: (args) => `open an issue titled "${text(args, "title")}"`,

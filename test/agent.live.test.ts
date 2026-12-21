@@ -32,6 +32,8 @@ describe.skipIf(!enabled)("a live call: explain, revert, confirm", { timeout: 12
     audit: (e) => audit.push(e),
   });
 
+  void session.handle({ type: "setup", callSid: "CA-live-test", customParameters: {} });
+
   async function say(text: string): Promise<string> {
     sent = [];
     const started = Date.now();

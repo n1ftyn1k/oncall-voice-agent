@@ -48,7 +48,7 @@ const call = (id: string, name: string, args: object = {}) => ({ id, name, argum
 
 test("a read tool runs right away and its result goes back to the model", async () => {
   const read = fakeTool("get_ci_failure", { result: { failedStep: "Run tests" } });
-  const llm = new StepLlm([["Let me check. ", call("c1", "get_ci_failure")], ["The tests step failed."]]);
+  const llm = new StepLlm([["Let me check.", call("c1", "get_ci_failure")], ["The tests step failed."]]);
   const { sent, say, spoken, audit } = setup(llm, [read.tool]);
   await say("what broke?");
 
@@ -56,7 +56,7 @@ test("a read tool runs right away and its result goes back to the model", async 
   assert.equal(spoken(), "Let me check. The tests step failed.");
   assert.deepEqual(sent.map((m) => m.last), [false, true]);
   assert.deepEqual(llm.calls[1]?.slice(2), [
-    { role: "assistant", content: "Let me check. ", toolCalls: [call("c1", "get_ci_failure")] },
+    { role: "assistant", content: "Let me check.", toolCalls: [call("c1", "get_ci_failure")] },
     { role: "tool", toolCallId: "c1", content: '{"failedStep":"Run tests"}' },
   ]);
   assert.deepEqual(audit, [], "reads are not audited");

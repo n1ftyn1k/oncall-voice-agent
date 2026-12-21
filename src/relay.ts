@@ -172,9 +172,11 @@ export class RelaySession {
             calls.push(chunk);
             continue;
           }
+          // Keep words apart when a reply continues after a tool call ("Let me check. The test...").
+          const token = !stepText && pending !== undefined && !/\s$/.test(pending) && !/^\s/.test(chunk) ? ` ${chunk}` : chunk;
           if (pending !== undefined) emit(pending, false);
-          pending = chunk;
-          stepText += chunk;
+          pending = token;
+          stepText += token;
         }
         if (signal.aborted || calls.length === 0) break;
         this.history.push({ role: "assistant", content: stepText, toolCalls: calls });
