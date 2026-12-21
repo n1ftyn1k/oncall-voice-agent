@@ -31,6 +31,8 @@ npm run harness
 
 `npm run harness` starts the server in-process and plays the caller: type a line, and the agent's reply streams back. Typing while it is still replying acts like barging in. With `LLM_PROVIDER=fake` it runs fully offline; set `LLM_PROVIDER=nebius`, `NEBIUS_API_KEY` and `NEBIUS_MODEL` in `.env` to use Token Factory.
 
+`npm run test:live` checks the GitHub tools against a real sandbox repo whose latest commit on `main` breaks CI (for example [oncall-sandbox](https://github.com/n1ftyn1k/oncall-sandbox)). Set `GITHUB_TOKEN` and `SANDBOX_REPO=owner/name`; it closes or deletes everything it creates.
+
 `npm start` runs the server for real calls. Set `PUBLIC_BASE_URL` to the public https address Twilio calls, because signatures are checked against it, and point the Twilio number's voice webhook at `PUBLIC_BASE_URL/voice`.
 
 ## Layout
@@ -40,6 +42,7 @@ npm run harness
 | `src/server.ts` | HTTP endpoints and the `/relay` WebSocket, with signature checks |
 | `src/relay.ts` | One call: turns, streaming, interrupts, history |
 | `src/llm.ts` | Token Factory client (OpenAI-compatible API) and an offline fake |
+| `src/github.ts` | Latest failed run, failure log excerpt, rerun failed jobs, revert via PR, create issue |
 | `src/signature.ts`, `src/twiml.ts` | Twilio signature check and Conversation Relay TwiML |
 | `src/config.ts`, `src/main.ts` | Environment config and the entry point |
 | `src/harness.ts` | Local text stand-in for a phone call |
