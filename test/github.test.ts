@@ -102,11 +102,12 @@ test("revertViaPullRequest opens a PR whose commit restores the parent's tree", 
         : { sha: "good111", message: "feat: add", tree: { sha: "treeGood" }, parents: [] },
     "git.createCommit": () => ({ sha: "revert999" }),
     "git.createRef": () => ({}),
+    "pulls.list": () => [],
     "pulls.create": () => ({ number: 5, html_url: "https://github.com/me/sandbox/pull/5" }),
   });
   const pr = await new GitHubTools({ octokit, ...repo }).revertViaPullRequest(sha, "main");
 
-  assert.deepEqual(pr, { number: 5, url: "https://github.com/me/sandbox/pull/5", branch: "revert-bad0000" });
+  assert.deepEqual(pr, { number: 5, url: "https://github.com/me/sandbox/pull/5", branch: "revert-bad0000", existing: false });
   const byMethod = Object.fromEntries(calls.map((c) => [c.method, c.params]));
   assert.deepEqual(byMethod["git.createCommit"], {
     ...repo,
@@ -121,13 +122,14 @@ test("revertViaPullRequest opens a PR whose commit restores the parent's tree", 
 });
 
 test("revertViaPullRequest refuses when the commit is no longer the branch tip", async () => {
-  const { octokit, calls } = fakeOctokit({ "repos.getBranch": () => ({ commit: { sha: "newer" } }) });
+  const { octokit, calls } = fakeOctokit({ "pulls.list": () => [], "repos.getBranch": () => ({ commit: { sha: "newer" } }) });
   await assert.rejects(new GitHubTools({ octokit, ...repo }).revertViaPullRequest("older", "main"), NotRevertableError);
-  assert.deepEqual(calls.filter((c) => !c.method.includes(".get")).map((c) => c.method), [], "nothing is written");
+  assert.deepEqual(calls.filter((c) => /\.(create|update|delete)/.test(c.method)).map((c) => c.method), [], "nothing is written");
 });
 
 test("revertViaPullRequest refuses merge commits", async () => {
   const { octokit } = fakeOctokit({
+    "pulls.list": () => [],
     "repos.getBranch": () => ({ commit: { sha: "merge1" } }),
     "git.getCommit": () => ({ sha: "merge1", message: "Merge", tree: { sha: "t" }, parents: [{ sha: "p1" }, { sha: "p2" }] }),
   });
@@ -141,4 +143,39 @@ test("createIssue files an issue and returns its number and link", async () => {
   const issue = await new GitHubTools({ octokit, ...repo }).createIssue({ title: "CI failing", body: "details", assignees: ["sam"] });
   assert.deepEqual(issue, { number: 12, url: "https://github.com/me/sandbox/issues/12" });
   assert.deepEqual(calls[0]?.params, { ...repo, title: "CI failing", body: "details", assignees: ["sam"] });
+});
+
+test("revertViaPullRequest returns the revert PR that is already open instead of failing", async () => {
+  const sha = "bad0000000000000000000000000000000000000";
+  const { octokit, calls } = fakeOctokit({
+    "pulls.list": () => [{ number: 9, html_url: "https://github.com/me/sandbox/pull/9" }],
+  });
+  const pr = await new GitHubTools({ octokit, ...repo }).revertViaPullRequest(sha, "main");
+
+  assert.deepEqual(pr, { number: 9, url: "https://github.com/me/sandbox/pull/9", branch: "revert-bad0000", existing: true });
+  assert.deepEqual(calls, [{ method: "pulls.list", params: { ...repo, state: "open", head: "me:revert-bad0000" } }]);
+});
+
+test("revertViaPullRequest reuses a leftover revert branch from a closed PR", async () => {
+  const sha = "bad0000000000000000000000000000000000000";
+  const { octokit, calls } = fakeOctokit({
+    "pulls.list": () => [],
+    "repos.getBranch": () => ({ commit: { sha } }),
+    "git.getCommit": ({ commit_sha }) =>
+      commit_sha === sha
+        ? { sha, message: "refactor: speed up add", tree: { sha: "treeBad" }, parents: [{ sha: "good111" }] }
+        : { sha: "good111", message: "feat: add", tree: { sha: "treeGood" }, parents: [] },
+    "git.createCommit": () => ({ sha: "revert999" }),
+    "git.createRef": () => {
+      throw Object.assign(new Error("Reference already exists"), { status: 422 });
+    },
+    "git.updateRef": () => ({}),
+    "pulls.create": () => ({ number: 10, html_url: "https://github.com/me/sandbox/pull/10" }),
+  });
+  const pr = await new GitHubTools({ octokit, ...repo }).revertViaPullRequest(sha, "main");
+
+  assert.equal(pr.number, 10);
+  assert.deepEqual(calls.find((c) => c.method === "git.updateRef")?.params, {
+    ...repo, ref: "heads/revert-bad0000", sha: "revert999", force: true,
+  });
 });

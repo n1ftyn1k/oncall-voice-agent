@@ -85,9 +85,16 @@ export class GitHubTools {
   /**
    * Opens a pull request that reverts `sha` on `branch`. Only works when `sha` is
    * still the branch tip and has one parent: the revert is then exactly the
-   * parent's tree, with no merge needed.
+   * parent's tree, with no merge needed. Asking twice returns the PR already open.
    */
-  async revertViaPullRequest(sha: string, branch: string): Promise<{ number: number; url: string; branch: string }> {
+  async revertViaPullRequest(
+    sha: string,
+    branch: string,
+  ): Promise<{ number: number; url: string; branch: string; existing: boolean }> {
+    const revertBranch = `revert-${sha.slice(0, 7)}`;
+    const { data: open } = await this.octokit.rest.pulls.list({ ...this.where, state: "open", head: `${this.owner}:${revertBranch}` });
+    if (open[0]) return { number: open[0].number, url: open[0].html_url, branch: revertBranch, existing: true };
+
     const [{ data: tip }, commit] = await Promise.all([
       this.octokit.rest.repos.getBranch({ ...this.where, branch }),
       this.octokit.rest.git.getCommit({ ...this.where, commit_sha: sha }).then((r) => r.data, () => undefined),
@@ -108,8 +115,13 @@ export class GitHubTools {
       tree: parent.tree.sha,
       parents: [sha],
     });
-    const revertBranch = `revert-${sha.slice(0, 7)}`;
-    await this.octokit.rest.git.createRef({ ...this.where, ref: `refs/heads/${revertBranch}`, sha: revert.sha });
+    try {
+      await this.octokit.rest.git.createRef({ ...this.where, ref: `refs/heads/${revertBranch}`, sha: revert.sha });
+    } catch (err) {
+      // Left over from an earlier revert whose PR was closed: it is ours, so point it at the new commit.
+      if ((err as { status?: number }).status !== 422) throw err;
+      await this.octokit.rest.git.updateRef({ ...this.where, ref: `heads/${revertBranch}`, sha: revert.sha, force: true });
+    }
     const { data: pr } = await this.octokit.rest.pulls.create({
       ...this.where,
       title,
@@ -117,7 +129,7 @@ export class GitHubTools {
       base: branch,
       body: `Reverts ${sha}. Opened by the on-call voice agent after a spoken confirmation.`,
     });
-    return { number: pr.number, url: pr.html_url, branch: revertBranch };
+    return { number: pr.number, url: pr.html_url, branch: revertBranch, existing: false };
   }
 
   async createIssue(opts: { title: string; body: string; assignees?: string[] }): Promise<{ number: number; url: string }> {

@@ -55,6 +55,25 @@ describe.skipIf(!enabled)("GitHub tools against the sandbox repo", { timeout: 60
     }
   });
 
+  test("a repeat revert returns the open PR, and a leftover branch is reused", async () => {
+    const run = await tools.latestFailedRun();
+    const first = await tools.revertViaPullRequest(run!.headSha, "main");
+    let last = first;
+    try {
+      const again = await tools.revertViaPullRequest(run!.headSha, "main");
+      assert.deepEqual([again.number, again.existing], [first.number, true]);
+
+      // Close without deleting the branch, as a person closing the PR in the UI might.
+      await octokit.rest.pulls.update({ ...where, pull_number: first.number, state: "closed" });
+      last = await tools.revertViaPullRequest(run!.headSha, "main");
+      assert.equal(last.existing, false);
+      assert.notEqual(last.number, first.number);
+    } finally {
+      await octokit.rest.pulls.update({ ...where, pull_number: last.number, state: "closed" });
+      await octokit.rest.git.deleteRef({ ...where, ref: `heads/${last.branch}` });
+    }
+  });
+
   test("reruns the failed jobs", async () => {
     const run = await tools.latestFailedRun();
     const before = (await octokit.rest.actions.getWorkflowRun({ ...where, run_id: run!.id })).data.run_attempt ?? 1;

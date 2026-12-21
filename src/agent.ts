@@ -112,7 +112,9 @@ export function githubTools(gh: GitHubTools): Tool[] {
       confirmation: (args) => `open a pull request reverting commit ${text(args, "sha").slice(0, 7)} on ${text(args, "branch")}`,
       run: async (args) => {
         const pr = await gh.revertViaPullRequest(text(args, "sha"), text(args, "branch"));
-        return `Opened revert pull request number ${pr.number}.`;
+        return pr.existing
+          ? `A revert pull request for that commit is already open: number ${pr.number}. Nothing new was created.`
+          : `Opened revert pull request number ${pr.number}.`;
       },
     },
     {

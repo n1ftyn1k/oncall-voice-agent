@@ -247,3 +247,11 @@ test("githubTools: a warmed failure lookup is reused, not fetched again", async 
   await get.run({});
   assert.equal(fetches, 2, "later runs look again, since things may have changed");
 });
+
+test("githubTools: a repeat revert says the PR is already open", async () => {
+  const gh = {
+    revertViaPullRequest: async () => ({ number: 9, url: "u", branch: "revert-abc1234", existing: true }),
+  } as unknown as GitHubTools;
+  const revert = githubTools(gh).find((t) => t.spec.name === "revert_commit")!;
+  assert.match(String(await revert.run({ sha: "abc1234def", branch: "main" })), /already open.*number 9/);
+});
