@@ -38,6 +38,10 @@ npm run harness
 
 `npm start` runs the server for real calls. Set `PUBLIC_BASE_URL` to the public https address Twilio calls, because signatures are checked against it, and point the Twilio number's voice webhook at `PUBLIC_BASE_URL/voice`.
 
+## Deploy
+
+`docker compose up -d --build` runs it in a container that reads `.env` (never copied into the image), listens on `127.0.0.1:5011` for a reverse proxy, and keeps the audit log on a volume. The container runs as a non-root user with a read-only filesystem, 384 MB of memory and half a CPU. Set `PUBLIC_BASE_URL` in `docker-compose.yml` to your own https address.
+
 ## Layout
 
 | File | What it does |

@@ -1,0 +1,41 @@
+# Runs on the personal VM behind a Cloudflare tunnel and Caddy at https://voice.arch-byte.com.
+# Public by design: every request must carry a valid Twilio signature (src/server.ts).
+services:
+  oncall-voice-agent:
+    build: .
+    image: oncall-voice-agent:local
+    container_name: oncall-voice-agent
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8080"
+      PUBLIC_BASE_URL: https://voice.arch-byte.com
+      AUDIT_LOG: /data/audit.jsonl
+    ports:
+      - "127.0.0.1:5011:8080"
+    volumes:
+      - audit:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 384m
+    cpus: 0.5
+    pids_limit: 128
+    networks:
+      - app-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  audit:
+
+networks:
+  app-network:
+    external: true
