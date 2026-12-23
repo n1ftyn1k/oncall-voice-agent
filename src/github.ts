@@ -1,4 +1,4 @@
-import type { Octokit } from "@octokit/rest";
+import type { Octokit, RestEndpointMethodTypes } from "@octokit/rest";
 
 export type FailedRun = {
   id: number;
@@ -11,6 +11,8 @@ export type FailedRun = {
   createdAt: string;
   failedJobs: { id: number; name: string; failedStep: string | undefined }[];
 };
+
+type WorkflowRun = RestEndpointMethodTypes["actions"]["getWorkflowRun"]["response"]["data"];
 
 /** The GitHub API has no revert endpoint, so only a simple case is supported. */
 export class NotRevertableError extends Error {
@@ -56,7 +58,15 @@ export class GitHubTools {
   async latestFailedRun(): Promise<FailedRun | undefined> {
     const { data } = await this.octokit.rest.actions.listWorkflowRunsForRepo({ ...this.where, status: "failure", per_page: 1 });
     const run = data.workflow_runs[0];
-    if (!run) return undefined;
+    return run && this.withFailedJobs(run);
+  }
+
+  async failedRun(runId: number): Promise<FailedRun> {
+    const { data } = await this.octokit.rest.actions.getWorkflowRun({ ...this.where, run_id: runId });
+    return this.withFailedJobs(data);
+  }
+
+  private async withFailedJobs(run: WorkflowRun): Promise<FailedRun> {
     const { data: jobs } = await this.octokit.rest.actions.listJobsForWorkflowRun({ ...this.where, run_id: run.id, filter: "latest" });
     return {
       id: run.id,

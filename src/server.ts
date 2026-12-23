@@ -1,9 +1,10 @@
 import { createServer, type IncomingMessage as HttpRequest, type Server } from "node:http";
 import { WebSocketServer } from "ws";
 import type { Audit, Tool } from "./agent.ts";
+import { failedRunEvent, type Incidents } from "./incident.ts";
 import type { Llm } from "./llm.ts";
 import { RelaySession, type IncomingMessage } from "./relay.ts";
-import { isValidTwilioRequest } from "./signature.ts";
+import { isValidGitHubRequest, isValidTwilioRequest } from "./signature.ts";
 import { conversationRelayTwiml } from "./twiml.ts";
 
 export type AppConfig = {
@@ -15,31 +16,38 @@ export type AppConfig = {
   greeting: string;
   tools?: Tool[];
   audit?: Audit;
+  /** Set to phone the engineer when a workflow fails in `repo` ("owner/name"). */
+  github?: { webhookSecret: string; repo: string; incidents: Incidents };
 };
 
 const MAX_BODY_BYTES = 64 * 1024;
 
 const toWebSocketUrl = (httpUrl: string) => httpUrl.replace(/^http/, "ws");
 
-async function readBody(req: HttpRequest): Promise<string> {
-  let body = "";
+/** The raw bytes, because GitHub signs those. Undefined if there are too many. */
+async function readBody(req: HttpRequest): Promise<Buffer | undefined> {
+  const chunks: Buffer[] = [];
+  let size = 0;
   for await (const chunk of req) {
-    body += chunk;
-    if (body.length > MAX_BODY_BYTES) throw new Error("body too large");
+    chunks.push(chunk);
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) return undefined;
   }
-  return body;
+  return Buffer.concat(chunks);
 }
 
-function signatureOf(req: HttpRequest): string | undefined {
-  const header = req.headers["x-twilio-signature"];
+function headerOf(req: HttpRequest, name: string): string | undefined {
+  const header = req.headers[name];
   return Array.isArray(header) ? header[0] : header;
 }
+
+const signatureOf = (req: HttpRequest) => headerOf(req, "x-twilio-signature");
 
 export function createApp(config: AppConfig): Server {
   const wss = new WebSocketServer({ noServer: true });
 
   const server = createServer(async (req, res) => {
-    const path = new URL(req.url ?? "/", "http://localhost").pathname;
+    const { pathname: path, searchParams } = new URL(req.url ?? "/", "http://localhost");
 
     if (req.method === "GET" && path === "/health") {
       res.writeHead(200, { "content-type": "text/plain" }).end("ok");
@@ -47,20 +55,49 @@ export function createApp(config: AppConfig): Server {
     }
 
     if (req.method === "POST" && path === "/voice") {
-      let params: Record<string, string>;
-      try {
-        params = Object.fromEntries(new URLSearchParams(await readBody(req)));
-      } catch {
+      const body = await readBody(req);
+      if (!body) {
         res.writeHead(413).end();
         return;
       }
+      const params = Object.fromEntries(new URLSearchParams(body.toString()));
       const url = `${config.publicBaseUrl}${req.url}`;
       if (!isValidTwilioRequest(config.authToken, signatureOf(req), url, params)) {
         res.writeHead(403).end();
         return;
       }
-      const twiml = conversationRelayTwiml(`${toWebSocketUrl(config.publicBaseUrl)}/relay`, config.greeting);
+      // Calls placed by the server carry ?incident=, see placeCall in config.ts.
+      const id = searchParams.get("incident") ?? "";
+      const incident = config.github?.incidents.get(id);
+      const twiml = conversationRelayTwiml(
+        `${toWebSocketUrl(config.publicBaseUrl)}/relay`,
+        incident?.briefing ?? config.greeting,
+        incident && { incident: id },
+      );
       res.writeHead(200, { "content-type": "text/xml" }).end(twiml);
+      return;
+    }
+
+    if (req.method === "POST" && path === "/github" && config.github) {
+      const { webhookSecret, repo, incidents } = config.github;
+      const body = await readBody(req);
+      if (!body) {
+        res.writeHead(413).end();
+        return;
+      }
+      if (!isValidGitHubRequest(webhookSecret, headerOf(req, "x-hub-signature-256"), body)) {
+        res.writeHead(401).end();
+        return;
+      }
+      // GitHub's webhook form defaults to form encoding, which this does not read.
+      if (!headerOf(req, "content-type")?.startsWith("application/json")) {
+        res.writeHead(415).end();
+        return;
+      }
+      const run = failedRunEvent(headerOf(req, "x-github-event"), JSON.parse(body.toString()), repo);
+      res.writeHead(run ? 202 : 204).end();
+      // After the reply: GitHub gives up on a webhook after 10 seconds.
+      if (run) incidents.report(run).catch((err) => console.error("[incident] call failed:", err));
       return;
     }
 
@@ -82,6 +119,7 @@ export function createApp(config: AppConfig): Server {
         systemPrompt: config.systemPrompt,
         tools: config.tools,
         audit: config.audit,
+        incident: (id) => config.github?.incidents.get(id),
         send: (m) => ws.send(JSON.stringify(m)),
       });
       ws.on("message", (data) => {

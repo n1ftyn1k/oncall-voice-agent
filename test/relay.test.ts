@@ -115,3 +115,17 @@ test("an LLM failure is spoken as a short apology instead of dropping the call",
   assert.equal((sent.at(-1) as { last: boolean }).last, true);
   assert.match(sent.map((m) => ("token" in m ? m.token : "")).join(""), /sorry/i);
 });
+
+test("on an outbound call the model knows the failure and what it already said", async () => {
+  const llm = new ScriptedLlm(["ok"]);
+  const incident = { failure: { failed_step: "Run tests" }, briefing: "The tests failed on main." };
+  const session = new RelaySession({ llm, systemPrompt: "SYS", send: () => {}, incident: (id) => (id === "42-1" ? incident : undefined) });
+  await session.handle({ type: "setup", callSid: "CA1", customParameters: { incident: "42-1" } });
+  await session.handle({ type: "prompt", voicePrompt: "who broke it", last: true });
+
+  const [system, pickup, briefing, question] = llm.calls[0]!;
+  assert.match(system!.content, /^SYS\n[\s\S]*"failed_step":"Run tests"/);
+  assert.equal(pickup?.role, "user");
+  assert.deepEqual(briefing, { role: "assistant", content: "The tests failed on main." });
+  assert.deepEqual(question, { role: "user", content: "who broke it" });
+});

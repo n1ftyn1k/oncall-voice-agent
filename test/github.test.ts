@@ -59,6 +59,20 @@ test("latestFailedRun returns undefined when nothing has failed", async () => {
   assert.equal(await new GitHubTools({ octokit, ...repo }).latestFailedRun(), undefined);
 });
 
+test("failedRun describes one given run, not the latest", async () => {
+  const { octokit, calls } = fakeOctokit({
+    "actions.getWorkflowRun": () => ({
+      id: 41, name: "CI", head_sha: "abc1234def", head_branch: "main", head_commit: { message: "fix: x" },
+      actor: { login: "dev" }, html_url: "u", created_at: "t",
+    }),
+    "actions.listJobsForWorkflowRun": () => ({ jobs: [{ id: 7, name: "test", conclusion: "failure", steps: [] }] }),
+  });
+  const run = await new GitHubTools({ octokit, ...repo }).failedRun(41);
+  assert.equal(run.id, 41);
+  assert.equal(run.failedJobs[0]?.id, 7);
+  assert.deepEqual(calls[0]?.params, { ...repo, run_id: 41 });
+});
+
 test("extractFailure keeps the error lines and drops timestamps and noise", () => {
   const log = [
     "2026-12-21T10:00:01.0000000Z ##[group]Run node test.js",

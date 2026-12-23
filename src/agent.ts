@@ -1,5 +1,5 @@
 import { appendFileSync } from "node:fs";
-import type { GitHubTools } from "./github.ts";
+import type { FailedRun, GitHubTools } from "./github.ts";
 import type { ToolSpec } from "./llm.ts";
 
 export type ToolArgs = Record<string, unknown>;
@@ -50,22 +50,26 @@ function int(args: ToolArgs, name: string): number {
 
 const object = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required });
 
+/** What the model gets to see about a failed run. */
+export async function describeFailure(gh: GitHubTools, run: FailedRun) {
+  const job = run.failedJobs[0];
+  return {
+    run_id: run.id,
+    workflow: run.workflow,
+    branch: run.branch,
+    sha: run.headSha,
+    commit_title: run.commitTitle,
+    author: run.author,
+    failed_job: job?.name,
+    failed_step: job?.failedStep,
+    log_excerpt: job ? await gh.failureLog(job.id) : undefined,
+  };
+}
+
 export function githubTools(gh: GitHubTools): Tool[] {
   const lookUpFailure = async () => {
     const run = await gh.latestFailedRun();
-    if (!run) return "No failed CI runs found.";
-    const job = run.failedJobs[0];
-    return {
-      run_id: run.id,
-      workflow: run.workflow,
-      branch: run.branch,
-      sha: run.headSha,
-      commit_title: run.commitTitle,
-      author: run.author,
-      failed_job: job?.name,
-      failed_step: job?.failedStep,
-      log_excerpt: job ? await gh.failureLog(job.id) : undefined,
-    };
+    return run ? describeFailure(gh, run) : "No failed CI runs found.";
   };
   // Started at call setup and used by the first lookup only: later ones may follow a rerun.
   let warmed: Promise<unknown> | undefined;

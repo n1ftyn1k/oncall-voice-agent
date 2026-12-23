@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import twilio from "twilio";
 
 /**
@@ -12,4 +13,12 @@ export function isValidTwilioRequest(
 ): boolean {
   if (!signature) return false;
   return twilio.validateRequest(authToken, signature, url, params);
+}
+
+/** Checks the X-Hub-Signature-256 header, an HMAC of the exact bytes GitHub sent. */
+export function isValidGitHubRequest(secret: string, signature: string | undefined, body: Buffer): boolean {
+  if (!signature) return false;
+  const expected = Buffer.from(`sha256=${createHmac("sha256", secret).update(body).digest("hex")}`);
+  const actual = Buffer.from(signature);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
 }

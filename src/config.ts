@@ -1,6 +1,8 @@
 import { Octokit } from "@octokit/rest";
-import { githubTools, jsonlAudit } from "./agent.ts";
+import twilio from "twilio";
+import { describeFailure, githubTools, jsonlAudit } from "./agent.ts";
 import { GitHubTools } from "./github.ts";
+import { Incidents } from "./incident.ts";
 import { ANTHROPIC_OPENAI_BASE_URL, ChatCompletionsLlm, FakeLlm, TOKEN_FACTORY_BASE_URL, type Llm } from "./llm.ts";
 import type { AppConfig } from "./server.ts";
 
@@ -21,6 +23,17 @@ You can look at the failing CI run and act on it with your tools.
 
 const WITHOUT_TOOLS = `${VOICE_RULES}
 You cannot look at CI or change anything on this line. If asked to, say that GitHub is not connected.`;
+
+const BRIEFING = `${VOICE_RULES}
+You are phoning the engineer because a CI run just failed. The user message is the failure, as JSON.
+Write what you say when they pick up, and nothing else:
+- Start with "Hi, this is your on-call assistant."
+- Say what failed on which branch, the cause as the log shows it, and which commit by whom.
+- End by asking whether they want a rerun, a revert or an issue.
+Use at most four short sentences.`;
+
+/** Caps what one call can cost, such as one answered by voicemail that never hangs up. */
+const MAX_CALL_SECONDS = 600;
 
 export const GREETING = "Hi, this is your on-call assistant. What do you need?";
 
@@ -52,28 +65,61 @@ function llmFrom(env: NodeJS.ProcessEnv): Llm {
   throw new Error(`Unknown LLM_PROVIDER "${provider}". Use "nebius", "anthropic" or "fake".`);
 }
 
-/** GitHub actions are on only when a token and a repo are both set. */
-function toolsFrom(env: NodeJS.ProcessEnv) {
+/** GitHub access is on only when a token and a repo are both set. */
+function gitHubFrom(env: NodeJS.ProcessEnv) {
   const token = env.GITHUB_TOKEN?.trim();
   const repo = env.SANDBOX_REPO?.trim();
-  if (!token || !repo) return [];
+  if (!token || !repo) return undefined;
   const [owner, name] = repo.split("/");
   if (!owner || !name) throw new Error(`SANDBOX_REPO must look like owner/name, got "${repo}".`);
-  return githubTools(new GitHubTools({ octokit: new Octokit({ auth: token }), owner, repo: name }));
+  return { repo, gh: new GitHubTools({ octokit: new Octokit({ auth: token }), owner, repo: name }) };
+}
+
+/** Phones the engineer. Until the phone settings are filled in, it only logs that it would. */
+function callerFrom(env: NodeJS.ProcessEnv, publicBaseUrl: string): (incidentId: string) => Promise<void> {
+  if (!["ON_CALL_NUMBER", "TWILIO_ACCOUNT_SID", "TWILIO_FROM_NUMBER"].some((name) => env[name]?.trim())) {
+    return async (id) => console.log(`[incident ${id}] outbound calls are not set up, so nobody was phoned`);
+  }
+  const client = twilio(required(env, "TWILIO_ACCOUNT_SID"), required(env, "TWILIO_AUTH_TOKEN"));
+  const from = required(env, "TWILIO_FROM_NUMBER");
+  const to = required(env, "ON_CALL_NUMBER");
+  return async (id) => {
+    const url = `${publicBaseUrl}/voice?incident=${id}`;
+    const call = await client.calls.create({ to, from, url, timeLimit: MAX_CALL_SECONDS });
+    console.log(`[incident ${id}] phoning the engineer, call ${call.sid}`);
+  };
+}
+
+function webhookFrom(env: NodeJS.ProcessEnv, github: ReturnType<typeof gitHubFrom>, llm: Llm, publicBaseUrl: string) {
+  const webhookSecret = env.GITHUB_WEBHOOK_SECRET?.trim();
+  if (!webhookSecret) return undefined;
+  if (!github) throw new Error("GITHUB_WEBHOOK_SECRET needs GITHUB_TOKEN and SANDBOX_REPO too.");
+  const { gh, repo } = github;
+  const incidents = new Incidents({
+    llm,
+    lookUp: async (runId) => describeFailure(gh, await gh.failedRun(runId)),
+    briefingPrompt: BRIEFING,
+    placeCall: callerFrom(env, publicBaseUrl),
+  });
+  return { webhookSecret, repo, incidents };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig {
   const port = Number(env.PORT ?? 8080);
-  const tools = toolsFrom(env);
+  const publicBaseUrl = (env.PUBLIC_BASE_URL ?? `http://localhost:${port}`).replace(/\/+$/, "");
+  const llm = llmFrom(env);
+  const github = gitHubFrom(env);
+  const tools = github ? githubTools(github.gh) : [];
   return {
     port,
     host: env.HOST ?? "127.0.0.1",
     authToken: required(env, "TWILIO_AUTH_TOKEN"),
-    publicBaseUrl: (env.PUBLIC_BASE_URL ?? `http://localhost:${port}`).replace(/\/+$/, ""),
-    llm: llmFrom(env),
+    publicBaseUrl,
+    llm,
     systemPrompt: tools.length > 0 ? WITH_TOOLS : WITHOUT_TOOLS,
     tools,
     audit: jsonlAudit(env.AUDIT_LOG ?? "audit.jsonl"),
     greeting: GREETING,
+    github: webhookFrom(env, github, llm, publicBaseUrl),
   };
 }

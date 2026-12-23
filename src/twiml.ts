@@ -1,7 +1,9 @@
 import twilio from "twilio";
 
-export function conversationRelayTwiml(relayUrl: string, greeting: string): string {
+/** `parameters` come back as customParameters in the relay's setup message. */
+export function conversationRelayTwiml(relayUrl: string, greeting: string, parameters: Record<string, string> = {}): string {
   const response = new twilio.twiml.VoiceResponse();
-  response.connect().conversationRelay({ url: relayUrl, welcomeGreeting: greeting });
+  const relay = response.connect().conversationRelay({ url: relayUrl, welcomeGreeting: greeting });
+  for (const [name, value] of Object.entries(parameters)) relay.parameter({ name, value });
   return response.toString();
 }

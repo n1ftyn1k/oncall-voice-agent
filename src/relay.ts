@@ -1,4 +1,5 @@
 import { isConfirmation, type Audit, type AuditEntry, type Tool, type ToolArgs } from "./agent.ts";
+import type { Incident } from "./incident.ts";
 import type { ChatMessage, Llm, ToolCall } from "./llm.ts";
 
 // Message shapes from https://www.twilio.com/docs/voice/conversationrelay/websocket-messages
@@ -40,6 +41,7 @@ export class RelaySession {
   private turn: Turn | undefined;
   private tools: Tool[];
   private audit: Audit;
+  private incident: (id: string) => Incident | undefined;
   /** A change the model asked for, waiting for the caller to say "confirm" next. */
   private pendingAction: PendingAction | undefined;
   callSid: string | undefined;
@@ -50,11 +52,14 @@ export class RelaySession {
     send: (m: OutgoingMessage) => void;
     tools?: Tool[];
     audit?: Audit;
+    /** Finds the failure this call is about, when the server placed the call. */
+    incident?: (id: string) => Incident | undefined;
   }) {
     this.llm = opts.llm;
     this.send = opts.send;
     this.tools = opts.tools ?? [];
     this.audit = opts.audit ?? (() => {});
+    this.incident = opts.incident ?? (() => undefined);
     this.history = [{ role: "system", content: opts.systemPrompt }];
   }
 
@@ -62,6 +67,7 @@ export class RelaySession {
     switch (msg.type) {
       case "setup":
         this.callSid = msg.callSid;
+        this.recallIncident(msg.customParameters?.incident);
         for (const tool of this.tools) tool.warm?.();
         return;
       case "prompt":
@@ -78,6 +84,15 @@ export class RelaySession {
       default:
         return;
     }
+  }
+
+  /** The greeting was spoken by Twilio, so tell the model what was said and why the phone rang. */
+  private recallIncident(id: string | undefined): void {
+    const incident = id === undefined ? undefined : this.incident(id);
+    if (!incident) return;
+    const details = incident.failure ? ` The failure, as get_ci_failure reported it: ${JSON.stringify(incident.failure)}` : "";
+    this.history[0]!.content += `\nYou placed this call because CI just failed.${details}`;
+    this.history.push({ role: "user", content: "(The engineer picks up the phone.)" }, { role: "assistant", content: incident.briefing });
   }
 
   /** The call ended: stop any reply still streaming from the LLM. */

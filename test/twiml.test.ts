@@ -8,3 +8,8 @@ test("connects the call to the relay WebSocket with a greeting", () => {
   assert.match(xml, /url="wss:\/\/voice\.example\.com\/relay"/);
   assert.match(xml, /welcomeGreeting="Hi, this is the on-call agent\."/);
 });
+
+test("passes the incident along as a custom parameter", () => {
+  const xml = conversationRelayTwiml("wss://voice.example.com/relay", "CI failed.", { incident: "42-1" });
+  assert.match(xml, /<Parameter name="incident" value="42-1"\/>/);
+});

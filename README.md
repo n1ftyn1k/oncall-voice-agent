@@ -4,15 +4,20 @@ When a CI pipeline fails, this agent phones the on-call engineer. It explains wh
 
 Built for the [Twilio Voice AI Hackathon](https://twilio.devpost.com/) (Track 1) with Twilio Conversation Relay. The LLM runs on Nebius Token Factory; Claude works too, through Anthropic's OpenAI-compatible endpoint.
 
-**Status:** work in progress. The call loop, GitHub tools, spoken confirmation and audit log work against a local harness; outbound calls and deployment come next.
+**Status:** work in progress. The call loop, GitHub tools, spoken confirmation, audit log and the failed-build webhook work and are deployed. Real phone calls come next: they need an upgraded Twilio account.
 
 ## How it works
 
 ```
 Phone ⇄ Twilio Voice ──POST /voice──▶ this server ──TwiML <Connect><ConversationRelay url="wss://…/relay">
                      ◀════ WebSocket /relay ════▶ RelaySession ──▶ LLM (Nebius Token Factory, streaming)
+
+GitHub Actions fails ──POST /github──▶ this server ──▶ reads the log, writes a briefing ──▶ Twilio places the call ──▶ POST /voice
 ```
 
+- When CI fails on the default branch, GitHub calls `POST /github`. The server reads the failure log, has the LLM write a short briefing, and only then phones the engineer, so the briefing starts the moment they pick up. If GitHub or the LLM is down, it phones with a plain "CI just failed" instead.
+- Each failed attempt phones once. Failures on other branches and in forks phone nobody.
+- `POST /github` requires a valid `X-Hub-Signature-256`.
 - Twilio does speech-to-text and text-to-speech; the server only sees text.
 - `POST /voice` and the `/relay` WebSocket handshake both require a valid `X-Twilio-Signature`; anything else is rejected.
 - Replies stream token by token; the final token carries `last: true`.
@@ -38,6 +43,10 @@ npm run harness
 
 `npm start` runs the server for real calls. Set `PUBLIC_BASE_URL` to the public https address Twilio calls, because signatures are checked against it, and point the Twilio number's voice webhook at `PUBLIC_BASE_URL/voice`.
 
+## Phone calls when CI fails
+
+Set `GITHUB_WEBHOOK_SECRET` and add a webhook to the repo as described in `.env.example`. Then set `ON_CALL_NUMBER`, `TWILIO_FROM_NUMBER` and `TWILIO_ACCOUNT_SID`. Without those three, the server writes the briefing to its log and phones nobody.
+
 ## Deploy
 
 `docker compose up -d --build` runs it in a container that reads `.env` (never copied into the image), listens on `127.0.0.1:5011` for a reverse proxy, and keeps the audit log on a volume. The container runs as a non-root user with a read-only filesystem, 384 MB of memory and half a CPU. Set `PUBLIC_BASE_URL` in `docker-compose.yml` to your own https address.
@@ -50,8 +59,9 @@ npm run harness
 | `src/relay.ts` | One call: turns, streaming, interrupts, the tool loop and pending confirmations |
 | `src/llm.ts` | OpenAI-compatible streaming client with tool calls (Token Factory or Claude) and an offline fake |
 | `src/agent.ts` | The tools the model can call, the "confirm" check and the audit log |
-| `src/github.ts` | Latest failed run, failure log excerpt, rerun failed jobs, revert via PR, create issue |
-| `src/signature.ts`, `src/twiml.ts` | Twilio signature check and Conversation Relay TwiML |
+| `src/incident.ts` | Which webhooks deserve a call, the briefing, and placing the call once |
+| `src/github.ts` | Latest or given failed run, failure log excerpt, rerun failed jobs, revert via PR, create issue |
+| `src/signature.ts`, `src/twiml.ts` | Twilio and GitHub signature checks, and Conversation Relay TwiML |
 | `src/config.ts`, `src/main.ts` | Environment config and the entry point |
 | `src/harness.ts` | Local text stand-in for a phone call |
 
