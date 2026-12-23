@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" font-family="Helvetica, Arial, sans-serif" role="img" aria-label="A failed GitHub build triggers a briefing and a phone call through Twilio. The caller talks to the call session, and changes reach GitHub only through the confirmation gate.">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#334155"/></marker>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#c2410c"/></marker>
+  </defs>
+  <rect width="1200" height="720" fill="#ffffff"/>
+
+  <rect x="350" y="50" width="510" height="530" rx="14" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="6 5"/>
+  <text x="370" y="78" font-size="16" font-weight="700" fill="#475569">This server (Node.js)</text>
+
+  <g fill="none" stroke="#334155" stroke-width="2">
+    <path d="M240 145H378" marker-end="url(#a)"/>
+    <path d="M135 270V228H425V192" marker-end="url(#a)"/>
+    <path d="M590 145H1065V268" marker-end="url(#a)"/>
+    <path d="M1065 362V438" marker-start="url(#a)" marker-end="url(#a)"/>
+    <path d="M832 315H958" marker-start="url(#a)" marker-end="url(#a)"/>
+    <path d="M740 362V628" marker-start="url(#a)" marker-end="url(#a)"/>
+    <path d="M475 362V468" marker-end="url(#a)"/>
+  </g>
+  <g fill="none" stroke="#c2410c" stroke-width="3">
+    <path d="M650 315H572" marker-end="url(#g)"/>
+    <path d="M380 315H242" marker-end="url(#g)"/>
+  </g>
+
+  <g fill="#ffffff" stroke="#334155" stroke-width="2">
+    <rect x="30" y="100" width="210" height="90" rx="10"/>
+    <rect x="30" y="270" width="210" height="90" rx="10"/>
+    <rect x="380" y="100" width="210" height="90" rx="10"/>
+    <rect x="650" y="270" width="180" height="90" rx="10"/>
+    <rect x="380" y="470" width="190" height="80" rx="10"/>
+    <rect x="960" y="270" width="210" height="90" rx="10"/>
+    <rect x="960" y="440" width="210" height="90" rx="10"/>
+    <rect x="610" y="630" width="260" height="70" rx="10"/>
+  </g>
+  <rect x="380" y="270" width="190" height="90" rx="10" fill="#fff7ed" stroke="#c2410c" stroke-width="3"/>
+
+  <g text-anchor="middle" font-size="18" font-weight="700" fill="#0f172a">
+    <text x="135" y="135">GitHub Actions</text>
+    <text x="135" y="305">GitHub API</text>
+    <text x="485" y="135">Briefing</text>
+    <text x="475" y="302" fill="#9a3412">Confirmation gate</text>
+    <text x="740" y="302">Call session</text>
+    <text x="475" y="503">Audit log</text>
+    <text x="1065" y="302">Twilio</text>
+    <text x="1065" y="475">Phone</text>
+    <text x="740" y="660">LLM</text>
+  </g>
+  <g text-anchor="middle" font-size="15" fill="#475569">
+    <text x="135" y="163">a build fails</text>
+    <text x="135" y="328">logs, reruns,</text><text x="135" y="347">revert PRs, issues</text>
+    <text x="485" y="160">reads the log; the LLM</text><text x="485" y="179">writes what to say first</text>
+    <text x="475" y="326">runs a change only if the</text><text x="475" y="345">next words are “confirm”</text>
+    <text x="740" y="326">streams replies, stops</text><text x="740" y="345">when interrupted</text>
+    <text x="475" y="528">one line per action</text>
+    <text x="1065" y="326">Conversation Relay:</text><text x="1065" y="345">speech to text and back</text>
+    <text x="1065" y="500">on-call engineer,</text><text x="1065" y="519">or a demo visitor</text>
+    <text x="740" y="684">Claude or Nebius Token Factory</text>
+  </g>
+  <g font-size="15" fill="#0f172a">
+    <text x="295" y="133" text-anchor="middle">signed</text><text x="295" y="167" text-anchor="middle">webhook</text>
+    <text x="280" y="220" text-anchor="middle">failure log</text>
+    <text x="960" y="133" text-anchor="middle">places the call</text>
+    <text x="1078" y="406">talking</text>
+    <text x="910" y="303" text-anchor="middle">signed</text><text x="910" y="337" text-anchor="middle">WebSocket</text>
+    <text x="752" y="540">conversation,</text><text x="752" y="559">tool requests</text>
+    <text x="611" y="303" text-anchor="middle">change</text>
+    <text x="297" y="303" text-anchor="middle" fill="#9a3412">confirmed only</text>
+    <text x="487" y="420">asked, done,</text><text x="487" y="439">failed or dropped</text>
+  </g>
+</svg>

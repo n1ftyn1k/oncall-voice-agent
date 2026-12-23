@@ -7,7 +7,7 @@
     "harness": "node --env-file-if-exists=.env src/harness.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "test:live": "vitest run test/github.live.test.ts test/agent.live.test.ts test/demo.live.test.ts"
+    "test:live": "node --env-file-if-exists=.env node_modules/vitest/vitest.mjs run test/demo.live.test.ts && node --env-file-if-exists=.env node_modules/vitest/vitest.mjs run test/agent.live.test.ts && node --env-file-if-exists=.env node_modules/vitest/vitest.mjs run test/github.live.test.ts"
   },
   "repository": {
     "type": "git",
