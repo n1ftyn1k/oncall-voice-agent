@@ -4,7 +4,7 @@ When a CI pipeline fails, this agent phones the on-call engineer. It explains wh
 
 Built for the [Twilio Voice AI Hackathon](https://twilio.devpost.com/) (Track 1) with Twilio Conversation Relay. The LLM runs on Nebius Token Factory; Claude works too, through Anthropic's OpenAI-compatible endpoint.
 
-**Status:** work in progress. The call loop, GitHub tools, spoken confirmation, audit log and the failed-build webhook work and are deployed. Real phone calls come next: they need an upgraded Twilio account.
+**Status:** work in progress. The call loop, GitHub tools, spoken confirmation, audit log, the failed-build webhook and demo mode work and are deployed. Real phone calls come next: they need an upgraded Twilio account.
 
 ## How it works
 
@@ -47,6 +47,18 @@ npm run harness
 
 Set `GITHUB_WEBHOOK_SECRET` and add a webhook to the repo as described in `.env.example`. Then set `ON_CALL_NUMBER`, `TWILIO_FROM_NUMBER` and `TWILIO_ACCOUNT_SID`. Without those three, the server writes the briefing to its log and phones nobody.
 
+## Demo mode
+
+With `DEMO_BRANCH` set, anyone can call and play the on-call engineer. Only `ON_CALL_NUMBER` gets the engineer's line.
+
+- The call opens with a briefing on a build that is broken on purpose. The caller can ask what broke, then ask for a revert, a rerun or an issue, and say "confirm".
+- Demo calls act only on the demo branch. Their tools take no arguments, so nothing a stranger says can reach `main` or end up as text in a public issue.
+- Every caller starts from the same broken build, because a revert only opens a pull request. Demo pull requests and issues close by themselves after about an hour.
+- The server starts a fresh failing build before the old one becomes too old, or too often rerun, for GitHub to rerun.
+- Limits: 5 minutes a call, 5 calls a day per number, 25 a day in total and 3 at once. They are set in `src/config.ts`, and the counts start over when the server restarts.
+
+Try it without a phone: `npm run harness -- --demo`.
+
 ## Deploy
 
 `docker compose up -d --build` runs it in a container that reads `.env` (never copied into the image), listens on `127.0.0.1:5011` for a reverse proxy, and keeps the audit log on a volume. The container runs as a non-root user with a read-only filesystem, 384 MB of memory and half a CPU. Set `PUBLIC_BASE_URL` in `docker-compose.yml` to your own https address.
@@ -60,6 +72,7 @@ Set `GITHUB_WEBHOOK_SECRET` and add a webhook to the repo as described in `.env.
 | `src/llm.ts` | OpenAI-compatible streaming client with tool calls (Token Factory or Claude) and an offline fake |
 | `src/agent.ts` | The tools the model can call, the "confirm" check and the audit log |
 | `src/incident.ts` | Which webhooks deserve a call, the briefing, and placing the call once |
+| `src/demo.ts` | Demo mode: the build kept broken for visitors, their tools and the call limits |
 | `src/github.ts` | Latest or given failed run, failure log excerpt, rerun failed jobs, revert via PR, create issue |
 | `src/signature.ts`, `src/twiml.ts` | Twilio and GitHub signature checks, and Conversation Relay TwiML |
 | `src/config.ts`, `src/main.ts` | Environment config and the entry point |

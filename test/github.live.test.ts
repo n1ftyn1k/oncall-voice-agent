@@ -18,14 +18,14 @@ describe.skipIf(!enabled)("GitHub tools against the sandbox repo", { timeout: 60
 
   test("finds the failed run for the tip of main and the failing step", async () => {
     const { data: main } = await octokit.rest.repos.getBranch({ ...where, branch: "main" });
-    const run = await tools.latestFailedRun();
+    const run = await tools.latestFailedRun({ branch: "main" });
     assert.ok(run, "expected a failed run");
     assert.equal(run.headSha, main.commit.sha);
     assert.equal(run.failedJobs[0]?.failedStep, "Run tests");
   });
 
   test("pulls the assertion error out of the job log", async () => {
-    const run = await tools.latestFailedRun();
+    const run = await tools.latestFailedRun({ branch: "main" });
     const excerpt = await tools.failureLog(run!.failedJobs[0]!.id);
     assert.match(excerpt, /add\(2, 2\) should be 4/);
   });
@@ -40,7 +40,7 @@ describe.skipIf(!enabled)("GitHub tools against the sandbox repo", { timeout: 60
   });
 
   test("opens a revert PR whose tree matches the commit before the breakage", async () => {
-    const run = await tools.latestFailedRun();
+    const run = await tools.latestFailedRun({ branch: "main" });
     const pr = await tools.revertViaPullRequest(run!.headSha, "main");
     try {
       const { data: bad } = await octokit.rest.git.getCommit({ ...where, commit_sha: run!.headSha });
@@ -56,7 +56,7 @@ describe.skipIf(!enabled)("GitHub tools against the sandbox repo", { timeout: 60
   });
 
   test("a repeat revert returns the open PR, and a leftover branch is reused", async () => {
-    const run = await tools.latestFailedRun();
+    const run = await tools.latestFailedRun({ branch: "main" });
     const first = await tools.revertViaPullRequest(run!.headSha, "main");
     let last = first;
     try {
@@ -75,7 +75,7 @@ describe.skipIf(!enabled)("GitHub tools against the sandbox repo", { timeout: 60
   });
 
   test("reruns the failed jobs", async () => {
-    const run = await tools.latestFailedRun();
+    const run = await tools.latestFailedRun({ branch: "main" });
     const before = (await octokit.rest.actions.getWorkflowRun({ ...where, run_id: run!.id })).data.run_attempt ?? 1;
     await tools.rerunFailedJobs(run!.id);
     // GitHub bumps run_attempt a few seconds after accepting the rerun.

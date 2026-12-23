@@ -1,6 +1,7 @@
 // Local stand-in for a phone call: type what the caller says, read what the agent
 // would speak. Starts the real server in-process and talks to it exactly the way
 // Conversation Relay does (signed handshake, setup, prompt and interrupt messages).
+// Add -- --demo to call as a visitor instead of the engineer (needs DEMO_BRANCH).
 // Typing while the agent is still replying sends an interrupt first, like barging in.
 import { createInterface } from "node:readline";
 import type { AddressInfo } from "node:net";
@@ -15,7 +16,11 @@ await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 const { port } = server.address() as AddressInfo;
 config.publicBaseUrl = `http://127.0.0.1:${port}`;
 
-const relayUrl = `ws://127.0.0.1:${port}/relay`;
+const demo = process.argv.includes("--demo") ? config.demo : undefined;
+if (process.argv.includes("--demo") && !demo) throw new Error("--demo needs DEMO_BRANCH.");
+await demo?.desk.upkeep();
+
+const relayUrl = `ws://127.0.0.1:${port}/relay${demo ? "/demo" : ""}`;
 const ws = new WebSocket(relayUrl, {
   headers: { "x-twilio-signature": twilio.getExpectedTwilioSignature(config.authToken, relayUrl, {}) },
 });
@@ -44,8 +49,8 @@ ws.on("message", (data) => {
 });
 
 const send = (msg: object) => ws.send(JSON.stringify(msg));
-send({ type: "setup", callSid: "CA-local-harness", from: "+15550100", direction: "inbound", customParameters: {} });
-console.log(`agent> ${config.greeting}`);
+send({ type: "setup", callSid: "CA-local-harness", from: "+15550100", direction: "inbound", customParameters: demo ? { incident: "demo" } : {} });
+console.log(`agent> ${demo?.desk.incident?.briefing ?? config.greeting}`);
 console.log("(type what the caller says; Ctrl-D hangs up)");
 
 const rl = createInterface({ input: process.stdin, terminal: false });

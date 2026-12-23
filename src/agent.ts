@@ -50,6 +50,9 @@ function int(args: ToolArgs, name: string): number {
 
 const object = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required });
 
+/** A short commit id with its characters apart. Models drop or swap some when they spell it themselves. */
+export const spokenCommitId = (sha: string) => [...sha.slice(0, 7)].join(" ");
+
 /** What the model gets to see about a failed run. */
 export async function describeFailure(gh: GitHubTools, run: FailedRun) {
   const job = run.failedJobs[0];
@@ -58,6 +61,7 @@ export async function describeFailure(gh: GitHubTools, run: FailedRun) {
     workflow: run.workflow,
     branch: run.branch,
     sha: run.headSha,
+    spoken_commit_id: spokenCommitId(run.headSha),
     commit_title: run.commitTitle,
     author: run.author,
     failed_job: job?.name,
@@ -66,9 +70,10 @@ export async function describeFailure(gh: GitHubTools, run: FailedRun) {
   };
 }
 
-export function githubTools(gh: GitHubTools): Tool[] {
+/** `demoBranch` is broken on purpose for demo visitors, so the engineer never hears about it. */
+export function githubTools(gh: GitHubTools, demoBranch?: string): Tool[] {
   const lookUpFailure = async () => {
-    const run = await gh.latestFailedRun();
+    const run = await gh.latestFailedRun({ notBranch: demoBranch });
     return run ? describeFailure(gh, run) : "No failed CI runs found.";
   };
   // Started at call setup and used by the first lookup only: later ones may follow a rerun.
@@ -113,7 +118,7 @@ export function githubTools(gh: GitHubTools): Tool[] {
           ["sha", "branch"],
         ),
       },
-      confirmation: (args) => `open a pull request reverting commit ${text(args, "sha").slice(0, 7)} on ${text(args, "branch")}`,
+      confirmation: (args) => `open a pull request reverting commit ${spokenCommitId(text(args, "sha"))} on ${text(args, "branch")}`,
       run: async (args) => {
         const pr = await gh.revertViaPullRequest(text(args, "sha"), text(args, "branch"));
         return pr.existing

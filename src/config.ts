@@ -1,6 +1,7 @@
 import { Octokit } from "@octokit/rest";
 import twilio from "twilio";
 import { describeFailure, githubTools, jsonlAudit } from "./agent.ts";
+import { CallLimits, DemoDesk } from "./demo.ts";
 import { GitHubTools } from "./github.ts";
 import { Incidents } from "./incident.ts";
 import { ANTHROPIC_OPENAI_BASE_URL, ChatCompletionsLlm, FakeLlm, TOKEN_FACTORY_BASE_URL, type Llm } from "./llm.ts";
@@ -10,7 +11,7 @@ const VOICE_RULES = `You are an on-call assistant speaking to a software enginee
 Everything you write is read aloud by text-to-speech, so:
 - Answer in one to three short sentences.
 - Use plain spoken language. No markdown, lists, code blocks, URLs or emoji.
-- Spell out symbols a voice would stumble on, and say short commit ids as separate characters.`;
+- Spell out symbols a voice would stumble on, and say commit ids exactly as spoken_commit_id gives them.`;
 
 const WITH_TOOLS = `${VOICE_RULES}
 You can look at the failing CI run and act on it with your tools.
@@ -32,12 +33,35 @@ Write what you say when they pick up, and nothing else:
 - End by asking whether they want a rerun, a revert or an issue.
 Use at most four short sentences.`;
 
+const DEMO_RULES = `${WITH_TOOLS}
+This is a public demo line. The caller is a visitor, such as a hackathon judge, playing the on-call engineer.
+- They may not know what to say. When it helps, suggest one thing to try: ask what broke, then a revert, a rerun or an issue.
+- The build is broken on purpose in a public sandbox repository, so everything they ask for really happens there. It is cleaned up after about an hour.
+- If they ask for something else, say briefly that this demo is about fixing the failed build.`;
+
+const DEMO_BRIEFING = `${VOICE_RULES}
+A visitor has phoned the public demo line of an on-call assistant. They play the on-call engineer.
+The user message is a CI run that just failed, as JSON. Write what you say when the call connects, and nothing else:
+- Start with "Hi, this is the on-call assistant demo. You are the engineer on call."
+- Say what failed on which branch, the cause as the log shows it, and which commit by whom.
+- End by inviting them to ask what broke, or to ask for a revert, a rerun or an issue.
+Use at most five short sentences.`;
+
+// At $0.07 a minute for Conversation Relay plus $0.0085 to receive the call, a day of
+// demo calls costs at most about $10, before the model.
+const DEMO_LIMITS = { perNumber: 5, perDay: 25, atOnce: 3 };
+const MAX_DEMO_SECONDS = 300;
+
 /** Caps what one call can cost, such as one answered by voicemail that never hangs up. */
 const MAX_CALL_SECONDS = 600;
 
 export const GREETING = "Hi, this is your on-call assistant. What do you need?";
 
-export type RuntimeConfig = AppConfig & { port: number; host: string };
+export type RuntimeConfig = AppConfig & {
+  port: number;
+  host: string;
+  demo: (NonNullable<AppConfig["demo"]> & { desk: DemoDesk }) | undefined;
+};
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
   const value = env[name]?.trim();
@@ -104,12 +128,25 @@ function webhookFrom(env: NodeJS.ProcessEnv, github: ReturnType<typeof gitHubFro
   return { webhookSecret, repo, incidents };
 }
 
+function demoFrom(env: NodeJS.ProcessEnv, github: ReturnType<typeof gitHubFrom>, llm: Llm): RuntimeConfig["demo"] {
+  const branch = env.DEMO_BRANCH?.trim();
+  if (!branch) return undefined;
+  if (!github) throw new Error("DEMO_BRANCH needs GITHUB_TOKEN and SANDBOX_REPO too.");
+  return {
+    engineerNumber: env.ON_CALL_NUMBER?.trim() || undefined,
+    desk: new DemoDesk({ gh: github.gh, llm, branch, briefingPrompt: DEMO_BRIEFING }),
+    limits: new CallLimits(DEMO_LIMITS),
+    systemPrompt: DEMO_RULES,
+    maxSeconds: MAX_DEMO_SECONDS,
+  };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig {
   const port = Number(env.PORT ?? 8080);
   const publicBaseUrl = (env.PUBLIC_BASE_URL ?? `http://localhost:${port}`).replace(/\/+$/, "");
   const llm = llmFrom(env);
   const github = gitHubFrom(env);
-  const tools = github ? githubTools(github.gh) : [];
+  const tools = github ? githubTools(github.gh, env.DEMO_BRANCH?.trim()) : [];
   return {
     port,
     host: env.HOST ?? "127.0.0.1",
@@ -121,5 +158,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig 
     audit: jsonlAudit(env.AUDIT_LOG ?? "audit.jsonl"),
     greeting: GREETING,
     github: webhookFrom(env, github, llm, publicBaseUrl),
+    demo: demoFrom(env, github, llm),
   };
 }

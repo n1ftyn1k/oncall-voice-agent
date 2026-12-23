@@ -1,11 +1,12 @@
 import { createServer, type IncomingMessage as HttpRequest, type Server } from "node:http";
 import { WebSocketServer } from "ws";
 import type { Audit, Tool } from "./agent.ts";
+import type { CallLimits, DemoDesk } from "./demo.ts";
 import { failedRunEvent, type Incidents } from "./incident.ts";
 import type { Llm } from "./llm.ts";
 import { RelaySession, type IncomingMessage } from "./relay.ts";
 import { isValidGitHubRequest, isValidTwilioRequest } from "./signature.ts";
-import { conversationRelayTwiml } from "./twiml.ts";
+import { conversationRelayTwiml, hangUpTwiml } from "./twiml.ts";
 
 export type AppConfig = {
   authToken: string;
@@ -18,7 +19,18 @@ export type AppConfig = {
   audit?: Audit;
   /** Set to phone the engineer when a workflow fails in `repo` ("owner/name"). */
   github?: { webhookSecret: string; repo: string; incidents: Incidents };
+  /** Set to give every caller except the engineer a limited demo. Without it, every caller is the engineer. */
+  demo?: {
+    engineerNumber: string | undefined;
+    desk: Pick<DemoDesk, "incident" | "tools">;
+    limits: CallLimits;
+    systemPrompt: string;
+    maxSeconds: number;
+  };
 };
+
+const DEMO_RELAY_PATH = "/relay/demo";
+const DEMO_GOODBYE = "This demo call has ended. Thanks for trying the on-call assistant. Goodbye.";
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -43,6 +55,15 @@ function headerOf(req: HttpRequest, name: string): string | undefined {
 
 const signatureOf = (req: HttpRequest) => headerOf(req, "x-twilio-signature");
 
+/** What a demo visitor hears first: the briefing, or why they have to call back. */
+function demoTwiml(demo: NonNullable<AppConfig["demo"]>, relayUrl: string, from: string): string {
+  const { incident } = demo.desk;
+  if (!incident) return hangUpTwiml("The demo is getting ready. Please call back in a few minutes.");
+  const refusal = demo.limits.admit(from);
+  if (refusal) return hangUpTwiml(refusal);
+  return conversationRelayTwiml(relayUrl, incident.briefing, { incident: "demo" }, DEMO_GOODBYE);
+}
+
 export function createApp(config: AppConfig): Server {
   const wss = new WebSocketServer({ noServer: true });
 
@@ -66,11 +87,19 @@ export function createApp(config: AppConfig): Server {
         res.writeHead(403).end();
         return;
       }
+      const { demo } = config;
+      const relayUrl = toWebSocketUrl(config.publicBaseUrl);
+      // On a call the server placed, the engineer is the one being called.
+      if (demo && !(demo.engineerNumber && [params.From, params.To].includes(demo.engineerNumber))) {
+        const twiml = demoTwiml(demo, `${relayUrl}${DEMO_RELAY_PATH}`, params.From ?? "");
+        res.writeHead(200, { "content-type": "text/xml" }).end(twiml);
+        return;
+      }
       // Calls placed by the server carry ?incident=, see placeCall in config.ts.
       const id = searchParams.get("incident") ?? "";
       const incident = config.github?.incidents.get(id);
       const twiml = conversationRelayTwiml(
-        `${toWebSocketUrl(config.publicBaseUrl)}/relay`,
+        `${relayUrl}/relay`,
         incident?.briefing ?? config.greeting,
         incident && { incident: id },
       );
@@ -107,7 +136,9 @@ export function createApp(config: AppConfig): Server {
   server.on("upgrade", (req, socket, head) => {
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
     const url = `${toWebSocketUrl(config.publicBaseUrl)}${req.url}`;
-    if (path !== "/relay" || !isValidTwilioRequest(config.authToken, signatureOf(req), url, {})) {
+    // The path says who is calling. Twilio signs it, so a visitor cannot pick the engineer's.
+    const demo = path === DEMO_RELAY_PATH ? config.demo : undefined;
+    if ((path !== "/relay" && !demo) || !isValidTwilioRequest(config.authToken, signatureOf(req), url, {})) {
       socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
       socket.destroy();
       return;
@@ -116,12 +147,23 @@ export function createApp(config: AppConfig): Server {
     wss.handleUpgrade(req, socket, head, (ws) => {
       const session = new RelaySession({
         llm: config.llm,
-        systemPrompt: config.systemPrompt,
-        tools: config.tools,
+        systemPrompt: demo?.systemPrompt ?? config.systemPrompt,
+        tools: demo ? demo.desk.tools() : config.tools,
         audit: config.audit,
-        incident: (id) => config.github?.incidents.get(id),
+        incident: (id) => (demo ? demo.desk.incident : config.github?.incidents.get(id)),
         send: (m) => ws.send(JSON.stringify(m)),
       });
+      if (demo) {
+        demo.limits.opened();
+        const timer = setTimeout(() => {
+          void session.close();
+          ws.send(JSON.stringify({ type: "end" }));
+        }, demo.maxSeconds * 1000);
+        ws.on("close", () => {
+          clearTimeout(timer);
+          demo.limits.closed();
+        });
+      }
       ws.on("message", (data) => {
         let msg: IncomingMessage;
         try {

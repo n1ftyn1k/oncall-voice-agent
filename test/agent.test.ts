@@ -165,7 +165,7 @@ test("githubTools: the failure summary combines the run and the log excerpt", as
     assert.ok(tools.find((t) => t.spec.name === name)?.confirmation, `${name} needs confirmation`);
   }
   const revert = tools.find((t) => t.spec.name === "revert_commit")!;
-  assert.match(revert.confirmation!({ sha: "abc1234def", branch: "main" }), /abc1234 on main/);
+  assert.match(revert.confirmation!({ sha: "abc1234def", branch: "main" }), /a b c 1 2 3 4 on main/);
   await assert.rejects(revert.run({}), /sha/);
 });
 

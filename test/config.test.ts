@@ -21,3 +21,13 @@ test("a webhook secret without GitHub access is a setup mistake", () => {
 test("half-filled outbound call settings are a setup mistake", () => {
   assert.throws(() => loadConfig({ ...base, GITHUB_WEBHOOK_SECRET: "s", ON_CALL_NUMBER: "+15550100" }), /TWILIO_ACCOUNT_SID/);
 });
+
+test("demo mode is off without a demo branch, and needs GitHub access", () => {
+  assert.equal(loadConfig(base).demo, undefined);
+  assert.throws(() => loadConfig({ TWILIO_AUTH_TOKEN: "t", DEMO_BRANCH: "demo" }), /GITHUB_TOKEN/);
+});
+
+test("the engineer's number is read for demo mode", () => {
+  assert.equal(loadConfig({ ...base, DEMO_BRANCH: "demo", ON_CALL_NUMBER: " +15550100 " }).demo?.engineerNumber, "+15550100");
+  assert.equal(loadConfig({ ...base, DEMO_BRANCH: "demo" }).demo?.engineerNumber, undefined);
+});

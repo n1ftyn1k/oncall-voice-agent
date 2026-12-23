@@ -38,6 +38,19 @@ export function failedRunEvent(event: string | undefined, payload: unknown, repo
   return { runId: run.id, attempt: run.run_attempt, workflow: run.name ?? "A workflow", branch: run.head_branch };
 }
 
+export async function writeBriefing(llm: Llm, prompt: string, failure: unknown): Promise<string> {
+  const signal = AbortSignal.timeout(BRIEFING_TIMEOUT_MS);
+  let text = "";
+  const messages = [
+    { role: "system" as const, content: prompt },
+    { role: "user" as const, content: JSON.stringify(failure) },
+  ];
+  for await (const chunk of llm.stream(messages, signal)) if (typeof chunk === "string") text += chunk;
+  // The model client may end quietly when aborted; half a briefing is worse than the plain one.
+  signal.throwIfAborted();
+  return text.trim();
+}
+
 /** Turns failed runs into phone calls that open with a briefing. */
 export class Incidents {
   private known = new Map<string, Incident | undefined>();
@@ -72,25 +85,12 @@ export class Incidents {
     let briefing = `Hi, this is your on-call assistant. ${run.workflow} just failed on ${run.branch}. What do you want to do?`;
     try {
       failure = await this.lookUp(run.runId);
-      briefing = (await this.writeBriefing(failure)) || briefing;
+      briefing = (await writeBriefing(this.llm, this.briefingPrompt, failure)) || briefing;
     } catch (err) {
       console.error(`[incident ${id}] using the plain briefing:`, err);
     }
     this.known.set(id, { failure, briefing });
     console.log(`[incident ${id}] ${briefing}`);
     await this.placeCall(id);
-  }
-
-  private async writeBriefing(failure: unknown): Promise<string> {
-    const signal = AbortSignal.timeout(BRIEFING_TIMEOUT_MS);
-    let text = "";
-    const messages = [
-      { role: "system" as const, content: this.briefingPrompt },
-      { role: "user" as const, content: JSON.stringify(failure) },
-    ];
-    for await (const chunk of this.llm.stream(messages, signal)) if (typeof chunk === "string") text += chunk;
-    // The model client may end quietly when aborted; half a briefing is worse than the plain one.
-    signal.throwIfAborted();
-    return text.trim();
   }
 }

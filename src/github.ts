@@ -12,6 +12,10 @@ export type FailedRun = {
   failedJobs: { id: number; name: string; failedStep: string | undefined }[];
 };
 
+/** Marks what demo visitors create, so closeDemoWork can tell it apart. */
+export const DEMO_BRANCH_PREFIX = "demo-revert-";
+export const DEMO_ISSUE_TITLE = "Demo: the build is failing";
+
 type WorkflowRun = RestEndpointMethodTypes["actions"]["getWorkflowRun"]["response"]["data"];
 
 /** The GitHub API has no revert endpoint, so only a simple case is supported. */
@@ -55,9 +59,14 @@ export class GitHubTools {
     return { owner: this.owner, repo: this.repo };
   }
 
-  async latestFailedRun(): Promise<FailedRun | undefined> {
-    const { data } = await this.octokit.rest.actions.listWorkflowRunsForRepo({ ...this.where, status: "failure", per_page: 1 });
-    const run = data.workflow_runs[0];
+  async latestFailedRun(filter: { branch?: string; notBranch?: string } = {}): Promise<FailedRun | undefined> {
+    const { data } = await this.octokit.rest.actions.listWorkflowRunsForRepo({
+      ...this.where,
+      status: "failure",
+      per_page: filter.notBranch ? 30 : 1,
+      ...(filter.branch && { branch: filter.branch }),
+    });
+    const run = data.workflow_runs.find((r) => !filter.notBranch || r.head_branch !== filter.notBranch);
     return run && this.withFailedJobs(run);
   }
 
@@ -92,6 +101,37 @@ export class GitHubTools {
     await this.octokit.rest.actions.reRunWorkflowFailedJobs({ ...this.where, run_id: runId });
   }
 
+  async runProgress(runId: number): Promise<{ status: string | null; conclusion: string | null; attempt: number }> {
+    const { data } = await this.octokit.rest.actions.getWorkflowRun({ ...this.where, run_id: runId });
+    return { status: data.status, conclusion: data.conclusion, attempt: data.run_attempt ?? 1 };
+  }
+
+  async branchTip(branch: string): Promise<string> {
+    const { data } = await this.octokit.rest.repos.getBranch({ ...this.where, branch });
+    return data.commit.sha;
+  }
+
+  async startWorkflow(workflow: string, ref: string): Promise<void> {
+    await this.octokit.rest.actions.createWorkflowDispatch({ ...this.where, workflow_id: workflow, ref });
+  }
+
+  /** Closes what demo visitors opened before `cutoff`: revert pull requests into `branch`, and issues. */
+  async closeDemoWork(branch: string, cutoff: Date): Promise<void> {
+    const isOld = (item: { created_at: string }) => Date.parse(item.created_at) < cutoff.getTime();
+    const { data: prs } = await this.octokit.rest.pulls.list({ ...this.where, state: "open", base: branch, per_page: 100 });
+    for (const pr of prs.filter(isOld)) {
+      // Anyone can open a pull request here from a fork, so only touch branches this app made.
+      if (!pr.head.ref.startsWith(DEMO_BRANCH_PREFIX) || pr.head.repo?.full_name !== `${this.owner}/${this.repo}`) continue;
+      await this.octokit.rest.pulls.update({ ...this.where, pull_number: pr.number, state: "closed" });
+      await this.octokit.rest.git.deleteRef({ ...this.where, ref: `heads/${pr.head.ref}` });
+    }
+    const { data: issues } = await this.octokit.rest.issues.listForRepo({ ...this.where, state: "open", per_page: 100 });
+    for (const issue of issues.filter(isOld)) {
+      if (issue.pull_request || issue.title !== DEMO_ISSUE_TITLE) continue;
+      await this.octokit.rest.issues.update({ ...this.where, issue_number: issue.number, state: "closed" });
+    }
+  }
+
   /**
    * Opens a pull request that reverts `sha` on `branch`. Only works when `sha` is
    * still the branch tip and has one parent: the revert is then exactly the
@@ -100,8 +140,8 @@ export class GitHubTools {
   async revertViaPullRequest(
     sha: string,
     branch: string,
+    revertBranch = `revert-${sha.slice(0, 7)}`,
   ): Promise<{ number: number; url: string; branch: string; existing: boolean }> {
-    const revertBranch = `revert-${sha.slice(0, 7)}`;
     const { data: open } = await this.octokit.rest.pulls.list({ ...this.where, state: "open", head: `${this.owner}:${revertBranch}` });
     if (open[0]) return { number: open[0].number, url: open[0].html_url, branch: revertBranch, existing: true };
 

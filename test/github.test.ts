@@ -1,7 +1,7 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 import type { Octokit } from "@octokit/rest";
-import { GitHubTools, NotRevertableError, extractFailure } from "../src/github.ts";
+import { DEMO_ISSUE_TITLE, GitHubTools, NotRevertableError, extractFailure } from "../src/github.ts";
 
 type Call = { method: string; params: Record<string, unknown> };
 
@@ -192,4 +192,48 @@ test("revertViaPullRequest reuses a leftover revert branch from a closed PR", as
   assert.deepEqual(calls.find((c) => c.method === "git.updateRef")?.params, {
     ...repo, ref: "heads/revert-bad0000", sha: "revert999", force: true,
   });
+});
+
+const listed = (id: number, branch: string) => ({
+  id, name: "CI", head_sha: "abc", head_branch: branch, head_commit: { message: "m" }, actor: { login: "dev" }, html_url: "u", created_at: "t",
+});
+
+test("latestFailedRun can look at one branch, or skip one", async () => {
+  const { octokit, calls } = fakeOctokit({
+    "actions.listWorkflowRunsForRepo": () => ({ workflow_runs: [listed(3, "demo"), listed(2, "main")] }),
+    "actions.listJobsForWorkflowRun": () => ({ jobs: [] }),
+  });
+  const tools = new GitHubTools({ octokit, ...repo });
+  assert.equal((await tools.latestFailedRun({ notBranch: "demo" }))?.id, 2);
+  await tools.latestFailedRun({ branch: "demo" });
+  assert.equal(calls.filter((c) => c.method === "actions.listWorkflowRunsForRepo")[1]?.params.branch, "demo");
+});
+
+test("closeDemoWork closes only old demo pull requests and issues of this repo", async () => {
+  const old = "2027-02-10T10:00:00Z";
+  const recent = "2027-02-10T11:30:00Z";
+  const pr = (number: number, ref: string, created_at: string, full_name = "me/sandbox") => ({ number, created_at, head: { ref, repo: { full_name } } });
+  const { octokit, calls } = fakeOctokit({
+    "pulls.list": () => [
+      pr(1, "demo-revert-aaaa", old),
+      pr(2, "demo-revert-bbbb", recent),
+      pr(3, "demo-revert-cccc", old, "stranger/sandbox"),
+      pr(4, "main", old),
+    ],
+    "pulls.update": () => ({}),
+    "git.deleteRef": () => ({}),
+    "issues.listForRepo": () => [
+      { number: 5, title: DEMO_ISSUE_TITLE, created_at: old },
+      { number: 6, title: DEMO_ISSUE_TITLE, created_at: recent },
+      { number: 7, title: "A real issue", created_at: old },
+      { number: 8, title: DEMO_ISSUE_TITLE, created_at: old, pull_request: {} },
+    ],
+    "issues.update": () => ({}),
+  });
+  await new GitHubTools({ octokit, ...repo }).closeDemoWork("demo", new Date("2027-02-10T11:00:00Z"));
+  const did = (method: string) => calls.filter((c) => c.method === method).map((c) => c.params);
+  assert.equal(did("pulls.list")[0]?.base, "demo");
+  assert.deepEqual(did("pulls.update"), [{ ...repo, pull_number: 1, state: "closed" }]);
+  assert.deepEqual(did("git.deleteRef"), [{ ...repo, ref: "heads/demo-revert-aaaa" }]);
+  assert.deepEqual(did("issues.update"), [{ ...repo, issue_number: 5, state: "closed" }]);
 });
