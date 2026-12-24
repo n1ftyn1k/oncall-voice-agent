@@ -2,7 +2,7 @@
 
 **When a build breaks, this agent phones the engineer on call, explains what went wrong, and fixes it by voice.**
 
-A failed build at 2 AM usually means getting up, finding a laptop and reading logs. This agent reads the log first, then calls. You can interrupt it, ask questions, and say "revert that commit", "rerun it" or "open an issue" without getting out of bed. Nothing changes until you say "confirm".
+A failed build at 2 AM usually means getting up, finding a laptop and reading logs. This agent reads the log first, then calls. You can interrupt it, ask questions, and say "revert that commit", "rerun it" or "open an issue" without getting out of bed. Nothing changes until you say "confirm" or press 1.
 
 Built for the [Twilio Voice AI Hackathon](https://twilio.devpost.com/) (Track 1) with Twilio Conversation Relay.
 
@@ -33,13 +33,13 @@ From a test call against the [sandbox repo](https://github.com/n1ftyn1k/oncall-s
 1. **A build fails.** GitHub sends a webhook. The server reads the failure log and has the LLM write a short briefing.
 2. **The phone rings.** The briefing is ready before the call is placed, so it starts the moment you pick up. If GitHub or the LLM is down, you still get a plain "CI just failed" call.
 3. **You talk.** Twilio turns speech into text and back, and the server only handles text. Replies stream word by word. If you talk over the agent it stops, and it remembers only what you actually heard.
-4. **You decide.** The LLM can look things up freely, but it can only ask for a change. The server holds the change and runs it if your next words are "confirm". Anything else, even "yes", drops it.
+4. **You decide.** The LLM can look things up freely, but it can only ask for a change. The server holds the change and runs it if you say "confirm" next, or press 1. Anything else you say, even "yes", drops it.
 
 Only failures on the default branch cause a call, and each failed attempt calls once.
 
 ### Why it is safe to give it write access
 
-- **The "confirm" check is code, not a prompt.** The LLM cannot talk its way past it.
+- **The "confirm" check is code, not a prompt.** The LLM cannot talk its way past it. Only a short list of phrases counts, and "confirm the rerun" does not confirm a waiting revert. One confirmation covers one change, and only after the agent has finished asking.
 - **Reverts and issues are easy to undo.** A revert opens a pull request and never pushes to the branch.
 - **Every request is signed.** Twilio and GitHub signatures are checked on each webhook and on the WebSocket handshake; anything else is rejected.
 - **Every change is logged.** `audit.jsonl` records each one as asked for, done, failed or dropped.

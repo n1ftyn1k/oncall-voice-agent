@@ -139,9 +139,131 @@ test("the tool loop stops after a few rounds even if the model keeps calling too
   assert.equal(sent.at(-1)?.last, true);
 });
 
-test("isConfirmation accepts a plain confirm and rejects negations", () => {
-  for (const yes of ["confirm", "Confirm.", "yes, confirm", "I confirm", "confirmed"]) assert.ok(isConfirmation(yes), yes);
-  for (const no of ["don't confirm", "do not confirm", "cancel", "no", "what do I confirm?", "yes"]) assert.ok(!isConfirmation(no), no);
+test("isConfirmation accepts the ways people say confirm, and nothing else", () => {
+  const revert = (said: string) => isConfirmation(said, "revert_commit");
+  for (const yes of [
+    "confirm", "Confirm.", "yes, confirm", "I confirm", "confirmed", "Confirm, please.", "Okay, confirm it.",
+    "Please confirm.", "Yes, yes, confirm. Thank you.", "Confirm the revert.", "Confirm. Confirm.",
+  ]) assert.ok(revert(yes), yes);
+  for (const no of [
+    "don't confirm", "do not confirm", "cancel", "no", "what do I confirm?", "yes", "okay", "Confirm?", "", "1",
+    "confirm which commit it is", "confirm the", "please confirm the author", "I can't confirm that", "confirm but wait",
+  ]) assert.ok(!revert(no), no);
+});
+
+test("confirming a different action than the one waiting does not count", () => {
+  assert.ok(!isConfirmation("confirm the rerun", "revert_commit"));
+  assert.ok(!isConfirmation("confirm the revert", "create_issue"));
+  assert.ok(isConfirmation("Confirm the re-run.", "rerun_failed_jobs"));
+  assert.ok(isConfirmation("confirm the issue", "create_issue"));
+});
+
+test("pressing 1 confirms like the word does, once", async () => {
+  const revert = fakeTool("revert_commit", { confirm: true, result: "opened" });
+  const llm = new StepLlm([[call("c1", "revert_commit", { sha: "abc" })], ["Say confirm or press 1."], ["Opened."]]);
+  const { session, say, spoken, audit } = setup(llm, [revert.tool]);
+  await session.handle({ type: "dtmf", digit: "1" });
+  assert.equal(llm.calls.length, 0, "nothing is waiting yet");
+
+  await say("revert it");
+  await session.handle({ type: "dtmf", digit: "5" });
+  assert.equal(revert.runs.length, 0, "another key neither runs nor drops it");
+  await session.handle({ type: "dtmf", digit: "1" });
+  await session.handle({ type: "dtmf", digit: "1" });
+
+  assert.deepEqual(revert.runs, [{ sha: "abc" }]);
+  assert.deepEqual(audit.map((e) => e.outcome), ["awaiting_confirmation", "done"]);
+  assert.match(spoken(), /Opened\.$/);
+});
+
+/** Waits, so a test can act while a reply is still streaming. */
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("one confirmation runs one change, however often the caller presses", async () => {
+  const revert = fakeTool("revert_commit", { confirm: true });
+  const issue = fakeTool("create_issue", { confirm: true });
+  const llm = new StepLlm([[call("c1", "revert_commit")], ["Say confirm."], [call("c2", "create_issue")], ["Reverted. An issue too?"], ["Okay."]]);
+  const { session, say, audit } = setup(llm, [revert.tool, issue.tool]);
+  await say("revert it and open an issue");
+  await session.handle({ type: "dtmf", digit: "1" });
+  assert.match(llm.calls[3]?.at(-1)?.content ?? "", /^Not done\. One change at a time/);
+  await session.handle({ type: "dtmf", digit: "1" });
+  await say("confirm");
+  assert.equal(revert.runs.length, 1);
+  assert.equal(issue.runs.length, 0, "the caller was never asked about the issue");
+  assert.deepEqual(audit.map((e) => e.outcome), ["awaiting_confirmation", "done"]);
+});
+
+test("two changes asked for at once do not share one confirmation", async () => {
+  const revert = fakeTool("revert_commit", { confirm: true });
+  const issue = fakeTool("create_issue", { confirm: true });
+  const llm = new StepLlm([[call("c1", "revert_commit"), call("c2", "create_issue")], ["Say confirm to revert."], ["Done."]]);
+  const { say } = setup(llm, [revert.tool, issue.tool]);
+  await say("revert it and open an issue");
+  await say("confirm");
+  assert.equal(revert.runs.length, 1);
+  assert.equal(issue.runs.length, 0);
+});
+
+test("a change cannot be confirmed before the caller has been asked", async () => {
+  const revert = fakeTool("revert_commit", { confirm: true });
+  const steps: LlmChunk[][] = [[call("c1", "revert_commit")], ["To ", "revert, ", "say confirm."], ["Shall I revert it?"]];
+  let step = 0;
+  const llm: Llm = {
+    async *stream() {
+      for (const chunk of steps[step++] ?? []) {
+        await pause(20);
+        yield chunk;
+      }
+    },
+  };
+  const { session, say, audit } = setup(llm, [revert.tool]);
+  const reply = say("revert it");
+  await pause(50);
+  await session.handle({ type: "dtmf", digit: "1" });
+  await say("confirm");
+  await reply;
+  assert.equal(revert.runs.length, 0);
+  assert.deepEqual(audit.map((e) => e.outcome), ["awaiting_confirmation", "cancelled"]);
+});
+
+test("a reply that breaks off leaves nothing waiting, so repeating confirm is safe", async () => {
+  const revert = fakeTool("revert_commit", { confirm: true });
+  let step = 0;
+  const llm: Llm = {
+    async *stream() {
+      if (step++ === 0) yield call("c1", "revert_commit");
+      else throw new Error("upstream 500");
+    },
+  };
+  const { say, audit } = setup(llm, [revert.tool]);
+  await say("revert it");
+  await say("confirm");
+  assert.equal(revert.runs.length, 0);
+  assert.deepEqual(audit.map((e) => e.outcome), ["awaiting_confirmation", "cancelled"]);
+});
+
+test("speech right after a key press waits its turn, and history stays in order", async () => {
+  const revert = fakeTool("revert_commit", { confirm: true, result: "opened" });
+  const llm = new StepLlm([[call("c1", "revert_commit")], ["Say confirm."], ["It is open."]]);
+  const { session, say } = setup(llm, [revert.tool]);
+  await say("revert it");
+  await Promise.all([session.handle({ type: "dtmf", digit: "1" }), say("confirm"), say("did it work?")]);
+  assert.equal(revert.runs.length, 1);
+  assert.deepEqual(llm.calls.at(-1)?.slice(-5).map((m) => m.role), ["user", "assistant", "tool", "user", "user"]);
+  assert.equal(llm.calls.at(-1)?.at(-1)?.content, "did it work?");
+});
+
+test("a model that never stops calling tools ends in words, and leaves nothing waiting", async () => {
+  const revert = fakeTool("revert_commit", { confirm: true });
+  const again = [call("c1", "revert_commit", { sha: "abc" })];
+  const { say, spoken, sent, audit } = setup(new StepLlm([again, again, again, again, ["Hello."]]), [revert.tool]);
+  await say("revert it");
+  assert.match(spoken(), /ask me again\?$/);
+  assert.equal(sent.at(-1)?.last, true);
+  assert.equal(audit.at(-1)?.outcome, "cancelled");
+  await say("confirm");
+  assert.equal(revert.runs.length, 0, "the caller was never asked, so confirm must not run it");
 });
 
 test("githubTools: the failure summary combines the run and the log excerpt", async () => {

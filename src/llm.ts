@@ -9,7 +9,7 @@ export type ChatMessage =
 
 export type ToolSpec = { name: string; description: string; parameters: Record<string, unknown> };
 
-/** A streamed piece of the reply: text to speak, or a tool the model wants called. */
+/** A streamed piece of the reply: text to speak (empty while a tool call is being written), or a tool the model wants called. */
 export type LlmChunk = string | ToolCall;
 
 export interface Llm {
@@ -60,6 +60,7 @@ export class ChatCompletionsLlm implements Llm {
     for await (const chunk of stream) {
       const delta = chunk.choices[0]?.delta;
       if (delta?.content) yield delta.content;
+      else if (delta?.tool_calls) yield "";
       for (const part of delta?.tool_calls ?? []) {
         const call = calls.get(part.index) ?? { id: "", name: "", arguments: "" };
         call.id ||= part.id ?? "";

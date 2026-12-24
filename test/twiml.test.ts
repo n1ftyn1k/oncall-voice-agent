@@ -13,3 +13,12 @@ test("passes the incident along as a custom parameter", () => {
   const xml = conversationRelayTwiml("wss://voice.example.com/relay", "CI failed.", { incident: "42-1" });
   assert.match(xml, /<Parameter name="incident" value="42-1"\/>/);
 });
+
+test("listens for the words that matter, and for keys pressed while the agent talks", () => {
+  const xml = conversationRelayTwiml("wss://voice.example.com/relay", "Hi.");
+  assert.match(xml, /hints="confirm,revert,rerun,/);
+  assert.match(xml, /dtmfDetection="true"/);
+  assert.match(xml, /reportInputDuringAgentSpeech="dtmf"/);
+  // A key press must not cut off the reply it starts.
+  assert.match(xml, /interruptible="speech"/);
+});
