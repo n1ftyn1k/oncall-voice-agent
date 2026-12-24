@@ -32,6 +32,8 @@ type Turn = {
   spoken: string;
   /** What the caller actually heard before interrupting, as reported by Twilio. */
   heard?: string;
+  /** A change asked for in this reply. It can be confirmed once the reply has been sent in full. */
+  parked?: PendingAction;
   done: Promise<void>;
 };
 
@@ -48,8 +50,11 @@ export class RelaySession {
   private audit: Audit;
   private incident: (id: string) => Incident | undefined;
   private stallMs: number;
-  /** A change the model asked for, waiting for the caller to say "confirm" next. */
+  /** The change the caller was asked about, waiting for them to say "confirm" next. */
   private pendingAction: PendingAction | undefined;
+  /** Settles when the newest turn has begun. */
+  private begun: Promise<unknown> = Promise.resolve();
+  private closed = false;
   callSid: string | undefined;
 
   constructor(opts: {
@@ -80,18 +85,12 @@ export class RelaySession {
         return;
       case "prompt":
         if (!msg.last) return;
-        await this.cancelTurn();
-        this.history.push({ role: "user", content: msg.voicePrompt });
-        return this.startTurn(this.takeConfirmedAction(msg.voicePrompt)).done;
+        return this.takeTurn(msg.voicePrompt, this.takeConfirmedAction(msg.voicePrompt));
       case "dtmf": {
         const pending = this.pendingAction;
         if (msg.digit !== CONFIRM_KEY || !pending) return;
-        // Taken before the wait, so a second press cannot run it again.
         this.pendingAction = undefined;
-        await this.cancelTurn();
-        this.dropPendingAction(); // in case the reply that was cut off asked for another one
-        this.history.push({ role: "user", content: `(Pressed ${CONFIRM_KEY} to confirm.)` });
-        return this.startTurn(pending).done;
+        return this.takeTurn(`(Pressed ${CONFIRM_KEY} to confirm.)`, pending);
       }
       case "interrupt":
         if (this.turn) this.turn.heard = msg.utteranceUntilInterrupt;
@@ -115,6 +114,7 @@ export class RelaySession {
 
   /** The call ended: stop any reply still streaming from the LLM. */
   close(): Promise<void> {
+    this.closed = true;
     return this.cancelTurn();
   }
 
@@ -125,11 +125,22 @@ export class RelaySession {
     await turn.done;
   }
 
-  private startTurn(confirmed: PendingAction | undefined): Turn {
-    const turn: Turn = { controller: new AbortController(), spoken: "", done: Promise.resolve() };
-    this.turn = turn;
-    turn.done = this.runTurn(turn, confirmed);
-    return turn;
+  /**
+   * Replaces the running reply with one to `said`. Turns begin one at a time: messages
+   * can arrive together, and two turns writing to the history would garble it.
+   */
+  private async takeTurn(said: string, confirmed: PendingAction | undefined): Promise<void> {
+    const begin = this.begun.then(async () => {
+      await this.cancelTurn();
+      if (this.closed) return undefined;
+      this.history.push({ role: "user", content: said });
+      const turn: Turn = { controller: new AbortController(), spoken: "", done: Promise.resolve() };
+      this.turn = turn;
+      turn.done = this.runTurn(turn, confirmed);
+      return turn;
+    });
+    this.begun = begin.catch(() => {});
+    await (await begin)?.done;
   }
 
   /** The pending action if the caller just confirmed it. Anything else they say drops it. */
@@ -142,12 +153,6 @@ export class RelaySession {
     return undefined;
   }
 
-  /** Drops an action the caller was never asked about. */
-  private dropPendingAction(): void {
-    if (this.pendingAction) this.record(this.pendingAction.call.name, this.pendingAction.args, "cancelled");
-    this.pendingAction = undefined;
-  }
-
   /** One model call. Throws if the model goes quiet, since the client itself would wait for minutes. */
   private async *listen(signal: AbortSignal): AsyncIterable<LlmChunk> {
     const stall = new AbortController();
@@ -158,7 +163,7 @@ export class RelaySession {
       for await (const chunk of this.llm.stream([...this.history], AbortSignal.any([signal, stall.signal]), specs)) {
         clearTimeout(timer);
         timer = wait();
-        yield chunk;
+        if (chunk !== "") yield chunk;
       }
       // Clients may end quietly when aborted.
       if (stall.signal.aborted) throw new Error(`the model said nothing for ${this.stallMs} ms`);
@@ -186,7 +191,7 @@ export class RelaySession {
   }
 
   /** Reads run now. Changes are parked until the caller confirms on their next turn. */
-  private async callTool(call: ToolCall): Promise<string> {
+  private async callTool(call: ToolCall, turn: Turn, confirmed: boolean): Promise<string> {
     console.log(`[relay ${this.callSid}] tool ${call.name} ${call.arguments}`);
     const tool = this.tools.find((t) => t.spec.name === call.name);
     if (!tool) return `Failed: there is no tool called ${call.name}`;
@@ -203,7 +208,9 @@ export class RelaySession {
     } catch (err) {
       return `Failed: ${err instanceof Error ? err.message : String(err)}`;
     }
-    this.pendingAction = { call, tool, args };
+    // Otherwise one "confirm" could run a change the caller did not mean, or never heard about.
+    if (confirmed || turn.parked) return "Not done. One change at a time: finish with this one, then ask the caller if they want the other one next.";
+    turn.parked = { call, tool, args };
     this.record(call.name, args, "awaiting_confirmation");
     return `Not done yet. Ask the caller to say "confirm" or press 1 to ${description}. Anything else they say cancels it.`;
   }
@@ -216,7 +223,6 @@ export class RelaySession {
     let pending: string | undefined;
     let stepText = "";
     const emit = (token: string, last: boolean) => {
-      firstWordsMs ??= performance.now() - started;
       this.send({ type: "text", token, last });
       turn.spoken += token;
     };
@@ -238,6 +244,7 @@ export class RelaySession {
             calls.push(chunk);
             continue;
           }
+          firstWordsMs ??= performance.now() - started;
           // Keep words apart when a reply continues after a tool call ("Let me check. The test...").
           const token = !stepText && /\S$/.test(turn.spoken) && !/^\s/.test(chunk) ? ` ${chunk}` : chunk;
           if (pending !== undefined) emit(pending, false);
@@ -253,16 +260,19 @@ export class RelaySession {
         else if (!turn.spoken) emit(HOLD_ON, false);
         pending = undefined;
         for (const call of calls) {
-          this.history.push({ role: "tool", toolCallId: call.id, content: await this.callTool(call) });
+          this.history.push({ role: "tool", toolCallId: call.id, content: await this.callTool(call, turn, confirmed !== undefined) });
         }
       }
       if (!signal.aborted && !finished) {
-        this.dropPendingAction();
         pending = ` ${GAVE_UP}`;
         stepText = GAVE_UP;
       }
       // Something must carry last=true to end the talk cycle; a space if everything was said already.
       if (!signal.aborted) emit(pending ?? (turn.spoken ? " " : FALLBACK_REPLY), true);
+      if (!signal.aborted && finished) {
+        this.pendingAction = turn.parked;
+        turn.parked = undefined;
+      }
     } catch (err) {
       if (!signal.aborted) {
         console.error(`[relay ${this.callSid}] LLM error:`, err);
@@ -273,9 +283,11 @@ export class RelaySession {
       const said = signal.aborted ? (turn.heard ?? stepText) : stepText;
       if (said) this.history.push({ role: "assistant", content: said });
       if (this.turn === turn) this.turn = undefined;
+      // The reply broke off, so the caller may not know what they would be confirming.
+      if (turn.parked) this.record(turn.parked.call.name, turn.parked.args, "cancelled");
       if (firstWordsMs !== undefined && !signal.aborted) {
         // On stderr, to stay out of the harness transcript.
-        console.error(`[relay ${this.callSid}] first words after ${Math.round(firstWordsMs)} ms, done after ${Math.round(performance.now() - started)} ms`);
+        console.error(`[relay ${this.callSid}] model's first words after ${Math.round(firstWordsMs)} ms, done after ${Math.round(performance.now() - started)} ms`);
       }
     }
   }

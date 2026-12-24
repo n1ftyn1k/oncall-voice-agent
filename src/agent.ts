@@ -31,7 +31,7 @@ export function jsonlAudit(path: string): Audit {
   return (entry) => appendFileSync(path, `${JSON.stringify(entry)}\n`);
 }
 
-const CONFIRMATION = /^((yes|yeah|yep|ok|okay|sure|please|i) )*confirm(ed)?( (confirm|it|that|this|the|revert|rerun|issue|please|now|yes|thanks|thank you))*$/;
+const CONFIRMATION = /^((yes|yeah|yep|ok|okay|sure|please|i) )*confirm(ed)?( (confirm|it|that|this|(the )?(revert|rerun|issue)|please|now|yes|thanks|thank you))*$/;
 
 /**
  * Only an explicit "confirm" counts. "yes" alone is too easy for speech-to-text to invent.

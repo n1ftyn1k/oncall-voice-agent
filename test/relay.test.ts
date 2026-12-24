@@ -132,6 +132,17 @@ test("a model that goes quiet is given up on, so the caller is not left in silen
   assert.equal(sent.at(-1)?.last, true);
 });
 
+test("nothing starts after the call has ended", async () => {
+  const llm = new ScriptedLlm(["a ", "b ", "c"], 20);
+  const { session } = setup(llm);
+  const first = session.handle({ type: "prompt", voicePrompt: "one", last: true });
+  await new Promise((r) => setTimeout(r, 30));
+  const second = session.handle({ type: "prompt", voicePrompt: "two", last: true });
+  await session.close();
+  await Promise.all([first, second]);
+  assert.equal(llm.calls.length, 1);
+});
+
 test("a slow model is not cut off while words keep coming", async () => {
   const sent: OutgoingMessage[] = [];
   const llm = new ScriptedLlm(["a ", "b ", "c ", "d ", "e"], 20);

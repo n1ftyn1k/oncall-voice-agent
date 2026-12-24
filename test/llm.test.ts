@@ -67,7 +67,8 @@ test("assembles fragmented tool calls and sends tool history in OpenAI format", 
       ),
     );
 
-    assert.deepEqual(out, ["Checking.", { id: "call_1", name: "get_ci_failure", arguments: '{"a":1}' }]);
+    // The empty strings show the model is still working while the arguments come in.
+    assert.deepEqual(out, ["Checking.", "", "", "", { id: "call_1", name: "get_ci_failure", arguments: '{"a":1}' }]);
     const body = fake.requests[0]?.body;
     assert.deepEqual(body.tools, [{ type: "function", function: tools[0] }]);
     assert.deepEqual(body.messages.slice(1), [

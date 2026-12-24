@@ -39,7 +39,7 @@ Only failures on the default branch cause a call, and each failed attempt calls 
 
 ### Why it is safe to give it write access
 
-- **The "confirm" check is code, not a prompt.** The LLM cannot talk its way past it. Only a short list of phrases counts, and "confirm the rerun" does not confirm a waiting revert.
+- **The "confirm" check is code, not a prompt.** The LLM cannot talk its way past it. Only a short list of phrases counts, and "confirm the rerun" does not confirm a waiting revert. One confirmation covers one change, and only after the agent has finished asking.
 - **Reverts and issues are easy to undo.** A revert opens a pull request and never pushes to the branch.
 - **Every request is signed.** Twilio and GitHub signatures are checked on each webhook and on the WebSocket handshake; anything else is rejected.
 - **Every change is logged.** `audit.jsonl` records each one as asked for, done, failed or dropped.

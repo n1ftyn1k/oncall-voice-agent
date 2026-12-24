@@ -19,6 +19,8 @@ export function conversationRelayTwiml(
     welcomeGreeting: greeting,
     hints: HINTS,
     dtmfDetection: true,
+    // A key press must not cut off the reply it starts.
+    interruptible: "speech",
     // Pressing 1 works before the agent has finished asking. Typed as a boolean in the SDK, but
     // Twilio documents none, dtmf, speech or any.
     reportInputDuringAgentSpeech: "dtmf" as unknown as boolean,
