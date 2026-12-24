@@ -116,6 +116,30 @@ test("an LLM failure is spoken as a short apology instead of dropping the call",
   assert.match(sent.map((m) => ("token" in m ? m.token : "")).join(""), /sorry/i);
 });
 
+test("a model that goes quiet is given up on, so the caller is not left in silence", async () => {
+  const stalled: Llm = {
+    async *stream(_messages, signal) {
+      yield "Let me ";
+      yield "see";
+      // Like the real client, this ends quietly when it is aborted.
+      await new Promise((resolve) => signal.addEventListener("abort", resolve));
+    },
+  };
+  const sent: OutgoingMessage[] = [];
+  const session = new RelaySession({ llm: stalled, systemPrompt: "SYS", send: (m) => sent.push(m), stallMs: 30 });
+  await session.handle({ type: "prompt", voicePrompt: "hello", last: true });
+  assert.match(sent.map((m) => m.token).join(""), /^Let me see Sorry/);
+  assert.equal(sent.at(-1)?.last, true);
+});
+
+test("a slow model is not cut off while words keep coming", async () => {
+  const sent: OutgoingMessage[] = [];
+  const llm = new ScriptedLlm(["a ", "b ", "c ", "d ", "e"], 20);
+  const session = new RelaySession({ llm, systemPrompt: "SYS", send: (m) => sent.push(m), stallMs: 60 });
+  await session.handle({ type: "prompt", voicePrompt: "count", last: true });
+  assert.equal(sent.map((m) => m.token).join(""), "a b c d e");
+});
+
 test("on an outbound call the model knows the failure and what it already said", async () => {
   const llm = new ScriptedLlm(["ok"]);
   const incident = { failure: { failed_step: "Run tests" }, briefing: "The tests failed on main." };

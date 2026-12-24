@@ -31,9 +31,17 @@ export function jsonlAudit(path: string): Audit {
   return (entry) => appendFileSync(path, `${JSON.stringify(entry)}\n`);
 }
 
-/** Only an explicit "confirm" counts. "yes" alone is too easy for speech-to-text to invent. */
-export function isConfirmation(utterance: string): boolean {
-  return /^(yes,?\s+|i\s+)?confirm(ed)?(\s+(it|that))?[.!]?$/i.test(utterance.trim());
+const CONFIRMATION = /^((yes|yeah|yep|ok|okay|sure|please|i) )*confirm(ed)?( (confirm|it|that|this|the|revert|rerun|issue|please|now|yes|thanks|thank you))*$/;
+
+/**
+ * Only an explicit "confirm" counts. "yes" alone is too easy for speech-to-text to invent.
+ * Every word has to be on the list, so "confirm which commit" is a question and not a go-ahead,
+ * and an action named along with it has to be `tool`, the one that is waiting.
+ */
+export function isConfirmation(utterance: string, tool: string): boolean {
+  const said = utterance.toLowerCase().replace(/[.,!]/g, " ").replace(/\bre[- ]run\b/g, "rerun").replace(/\s+/g, " ").trim();
+  const named = said.match(/\b(revert|rerun|issue)\b/g) ?? [];
+  return CONFIRMATION.test(said) && named.every((action) => tool.includes(action));
 }
 
 function text(args: ToolArgs, name: string): string {

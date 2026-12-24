@@ -1,6 +1,6 @@
 import { isConfirmation, type Audit, type AuditEntry, type Tool, type ToolArgs } from "./agent.ts";
 import type { Incident } from "./incident.ts";
-import type { ChatMessage, Llm, ToolCall } from "./llm.ts";
+import type { ChatMessage, Llm, LlmChunk, ToolCall } from "./llm.ts";
 
 // Message shapes from https://www.twilio.com/docs/voice/conversationrelay/websocket-messages
 export type IncomingMessage =
@@ -17,6 +17,11 @@ const FALLBACK_REPLY = "Sorry, I hit a problem on my side. Could you say that ag
 // Said by the server itself, so the caller never waits in silence while tools run.
 const HOLD_ON = "One moment.";
 const ACKNOWLEDGE_CONFIRM = "Okay, doing that now.";
+const GAVE_UP = "I could not finish that. Could you ask me again?";
+/** The key that confirms a waiting change, for noisy lines and accents speech-to-text gets wrong. */
+const CONFIRM_KEY = "1";
+/** Longest the model may go without a word before the caller hears an apology instead. */
+const STALL_MS = 12_000;
 /** Model round trips per turn, so a model stuck calling tools cannot hold the line forever. */
 const MAX_TOOL_ROUNDS = 4;
 
@@ -42,6 +47,7 @@ export class RelaySession {
   private tools: Tool[];
   private audit: Audit;
   private incident: (id: string) => Incident | undefined;
+  private stallMs: number;
   /** A change the model asked for, waiting for the caller to say "confirm" next. */
   private pendingAction: PendingAction | undefined;
   callSid: string | undefined;
@@ -54,12 +60,14 @@ export class RelaySession {
     audit?: Audit;
     /** Finds the failure this call is about, when it opens with a briefing. */
     incident?: (id: string) => Incident | undefined;
+    stallMs?: number;
   }) {
     this.llm = opts.llm;
     this.send = opts.send;
     this.tools = opts.tools ?? [];
     this.audit = opts.audit ?? (() => {});
     this.incident = opts.incident ?? (() => undefined);
+    this.stallMs = opts.stallMs ?? STALL_MS;
     this.history = [{ role: "system", content: opts.systemPrompt }];
   }
 
@@ -75,6 +83,16 @@ export class RelaySession {
         await this.cancelTurn();
         this.history.push({ role: "user", content: msg.voicePrompt });
         return this.startTurn(this.takeConfirmedAction(msg.voicePrompt)).done;
+      case "dtmf": {
+        const pending = this.pendingAction;
+        if (msg.digit !== CONFIRM_KEY || !pending) return;
+        // Taken before the wait, so a second press cannot run it again.
+        this.pendingAction = undefined;
+        await this.cancelTurn();
+        this.dropPendingAction(); // in case the reply that was cut off asked for another one
+        this.history.push({ role: "user", content: `(Pressed ${CONFIRM_KEY} to confirm.)` });
+        return this.startTurn(pending).done;
+      }
       case "interrupt":
         if (this.turn) this.turn.heard = msg.utteranceUntilInterrupt;
         return this.cancelTurn();
@@ -119,9 +137,34 @@ export class RelaySession {
     const pending = this.pendingAction;
     this.pendingAction = undefined;
     if (!pending) return undefined;
-    if (isConfirmation(utterance)) return pending;
+    if (isConfirmation(utterance, pending.call.name)) return pending;
     this.record(pending.call.name, pending.args, "cancelled");
     return undefined;
+  }
+
+  /** Drops an action the caller was never asked about. */
+  private dropPendingAction(): void {
+    if (this.pendingAction) this.record(this.pendingAction.call.name, this.pendingAction.args, "cancelled");
+    this.pendingAction = undefined;
+  }
+
+  /** One model call. Throws if the model goes quiet, since the client itself would wait for minutes. */
+  private async *listen(signal: AbortSignal): AsyncIterable<LlmChunk> {
+    const stall = new AbortController();
+    const wait = () => setTimeout(() => stall.abort(), this.stallMs);
+    let timer = wait();
+    try {
+      const specs = this.tools.map((t) => t.spec);
+      for await (const chunk of this.llm.stream([...this.history], AbortSignal.any([signal, stall.signal]), specs)) {
+        clearTimeout(timer);
+        timer = wait();
+        yield chunk;
+      }
+      // Clients may end quietly when aborted.
+      if (stall.signal.aborted) throw new Error(`the model said nothing for ${this.stallMs} ms`);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private record(tool: string, args: ToolArgs, outcome: AuditEntry["outcome"], result?: string) {
@@ -162,16 +205,18 @@ export class RelaySession {
     }
     this.pendingAction = { call, tool, args };
     this.record(call.name, args, "awaiting_confirmation");
-    return `Not done yet. Ask the caller to say "confirm" to ${description}. Anything else they say cancels it.`;
+    return `Not done yet. Ask the caller to say "confirm" or press 1 to ${description}. Anything else they say cancels it.`;
   }
 
   private async runTurn(turn: Turn, confirmed: PendingAction | undefined): Promise<void> {
     const { signal } = turn.controller;
-    const specs = this.tools.map((t) => t.spec);
+    const started = performance.now();
+    let firstWordsMs: number | undefined;
     // Hold one token back so the final one can carry last=true.
     let pending: string | undefined;
     let stepText = "";
     const emit = (token: string, last: boolean) => {
+      firstWordsMs ??= performance.now() - started;
       this.send({ type: "text", token, last });
       turn.spoken += token;
     };
@@ -183,10 +228,11 @@ export class RelaySession {
         this.history.push({ role: "assistant", content: "", toolCalls: [call] });
         this.history.push({ role: "tool", toolCallId: call.id, content: await this.runTool(confirmed.tool, confirmed.args) });
       }
+      let finished = false;
       for (let round = 0; round < MAX_TOOL_ROUNDS && !signal.aborted; round++) {
         stepText = "";
         const calls: ToolCall[] = [];
-        for await (const chunk of this.llm.stream([...this.history], signal, specs)) {
+        for await (const chunk of this.listen(signal)) {
           if (signal.aborted) break;
           if (typeof chunk !== "string") {
             calls.push(chunk);
@@ -198,7 +244,8 @@ export class RelaySession {
           pending = token;
           stepText += token;
         }
-        if (signal.aborted || calls.length === 0) break;
+        finished = calls.length === 0;
+        if (signal.aborted || finished) break;
         this.history.push({ role: "assistant", content: stepText, toolCalls: calls });
         stepText = "";
         // Say everything so far before the tools run, instead of holding the last words back.
@@ -208,6 +255,11 @@ export class RelaySession {
         for (const call of calls) {
           this.history.push({ role: "tool", toolCallId: call.id, content: await this.callTool(call) });
         }
+      }
+      if (!signal.aborted && !finished) {
+        this.dropPendingAction();
+        pending = ` ${GAVE_UP}`;
+        stepText = GAVE_UP;
       }
       // Something must carry last=true to end the talk cycle; a space if everything was said already.
       if (!signal.aborted) emit(pending ?? (turn.spoken ? " " : FALLBACK_REPLY), true);
@@ -221,6 +273,10 @@ export class RelaySession {
       const said = signal.aborted ? (turn.heard ?? stepText) : stepText;
       if (said) this.history.push({ role: "assistant", content: said });
       if (this.turn === turn) this.turn = undefined;
+      if (firstWordsMs !== undefined && !signal.aborted) {
+        // On stderr, to stay out of the harness transcript.
+        console.error(`[relay ${this.callSid}] first words after ${Math.round(firstWordsMs)} ms, done after ${Math.round(performance.now() - started)} ms`);
+      }
     }
   }
 }

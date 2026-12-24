@@ -18,8 +18,8 @@ You can look at the failing CI run and act on it with your tools.
 - Before explaining a failure, call get_ci_failure. Explain the cause from the log, not from guesses.
 - Before calling a tool, say a few words first, such as "Let me check."
 - When the caller asks for a rerun, revert or issue, call that tool right away. Do not ask "are you sure" first.
-  The tool does not act yet: it replies that it is waiting. Then ask the caller to say "confirm", naming the action.
-  The server runs it only if their next sentence is "confirm".
+  The tool does not act yet: it replies that it is waiting. Then ask the caller to say "confirm" or press 1, naming the action.
+  The server runs it only if they do that next.
 - Never say an action happened unless a tool result says it did.`;
 
 const WITHOUT_TOOLS = `${VOICE_RULES}
